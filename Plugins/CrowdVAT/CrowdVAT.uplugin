@@ -1,0 +1,24 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.2",
+	"FriendlyName": "CrowdVAT",
+	"Description": "Vertex-animation-texture crowds: instanced members playing baked clips through a continuous state machine, with frame interpolation and crossfades, and a Crowd Editing Mode to paint, grid, place, select, ground and erase them.",
+	"Category": "Rendering",
+	"CreatedBy": "PRJ AKI",
+	"CanContainContent": true,
+	"EnabledByDefault": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "CrowdVAT",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "CrowdVATEditor",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		}
+	]
+}

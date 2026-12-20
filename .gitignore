@@ -1,0 +1,51 @@
+# Game content: kept on disk, not in git
+/Content/
+/Assets/HUD/VPW2Shoot/
+
+# Import scripts: kept on disk, not in git
+/Scripts/
+
+# Unreal build output and local state
+Binaries/
+Intermediate/
+DerivedDataCache/
+Saved/
+/Build/Windows/FileOpenOrder/
+
+# Generated solutions and IDE state
+.vs/
+.vscode/
+.idea/
+*.sln
+*.slnx
+*.suo
+*.user
+
+# ROMs
+*.z64
+*.n64
+*.v64
+
+# Python, logs, leftovers
+__pycache__/
+*.pyc
+*.log
+*.err
+*.tmp
+*.bak
+*.orig
+Thumbs.db
+desktop.ini
+
+# CrowdVAT ships as binaries: its implementation stays out, its built files go in
+/Plugins/CrowdVAT/Source/*/Private/
+!/Plugins/CrowdVAT/Binaries/
+/Plugins/CrowdVAT/Binaries/**/*.pdb
+!/Plugins/CrowdVAT/Intermediate/
+/Plugins/CrowdVAT/Intermediate/**
+!/Plugins/CrowdVAT/Intermediate/**/
+!/Plugins/CrowdVAT/Intermediate/Build/Win64/UnrealEditor/Inc/**/*.h
+!/Plugins/CrowdVAT/Intermediate/Build/Win64/UnrealGame/Inc/**/*.h
+!/Plugins/CrowdVAT/Intermediate/Build/Win64/x64/UnrealEditor/Development/*/UnrealEditor-*.lib
+!/Plugins/CrowdVAT/Intermediate/Build/Win64/x64/UnrealGame/*/CrowdVAT/*.obj
+!/Plugins/CrowdVAT/Intermediate/Build/Win64/x64/UnrealGame/*/CrowdVAT/*.precompiled

@@ -1,0 +1,8 @@
+{
+	"BuildId": "55116800",
+	"Modules": 
+	{
+		"CrowdVAT": "UnrealEditor-CrowdVAT.dll",
+		"CrowdVATEditor": "UnrealEditor-CrowdVATEditor.dll"
+	}
+}

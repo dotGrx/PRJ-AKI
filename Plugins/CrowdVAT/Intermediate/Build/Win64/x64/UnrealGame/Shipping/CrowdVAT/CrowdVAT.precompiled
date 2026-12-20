@@ -1,0 +1,14 @@
+{
+	"OutputFiles": [
+		"Module.CrowdVAT.cpp.obj",
+		"CrowdVATActor.cpp.obj",
+		"CrowdVATAnimSet.cpp.obj",
+		"CrowdVATClock.cpp.obj",
+		"CrowdVATComponent.cpp.obj",
+		"CrowdVATCrowdAsset.cpp.obj",
+		"CrowdVATCrowdSet.cpp.obj",
+		"CrowdVATLibrary.cpp.obj",
+		"CrowdVATModule.cpp.obj"
+	],
+	"ToolChainVersion": "14.44.35228"
+}

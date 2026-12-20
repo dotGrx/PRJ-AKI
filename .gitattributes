@@ -1,0 +1,2 @@
+# Files mix CRLF and LF: store every file byte for byte
+* -text
