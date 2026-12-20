@@ -7,6 +7,8 @@ public class PRJAKIEditor : ModuleRules
 	public PRJAKIEditor(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+		// Files share helper names in anonymous namespaces, so they can't be joined into unity files.
+		bUseUnity = false;
 		PublicIncludePaths.Add(ModuleDirectory);
 
 		PrivateDependencyModuleNames.AddRange(new string[] {

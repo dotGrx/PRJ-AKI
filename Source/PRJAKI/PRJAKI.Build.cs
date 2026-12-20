@@ -6,6 +6,8 @@ public class PRJAKI : ModuleRules
 	public PRJAKI(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+		// Files share helper names in anonymous namespaces, so they can't be joined into unity files.
+		bUseUnity = false;
 
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"Core",
