@@ -148,6 +148,7 @@ namespace
 	// the port's eighth option, the Royal Rumble's entrant camera, squeezes the rows to 14 apart
 	constexpr int32 OptionRows = 8;
 	constexpr int32 OptionControllerRow = OptionRows;
+	constexpr int32 OptionGraphicsRow = OptionRows + 1;
 	constexpr float OptionTop = -34.f, OptionStep = 14.f, OptionControllerY = 78.f;
 	// the Options and Controls rows cross-fade as NM's lists do
 	constexpr int32 ControlsFade = 7;
@@ -637,7 +638,7 @@ int32 ANMFrontEndGameMode::ArenaIdNow() const
 
 void ANMFrontEndGameMode::StepOptions(const FMenuPad& P)
 {
-	// edits a copy: Start commits, B drops. The last row, Controller, opens the Controls rows over the same screen
+	// edits a copy: Start commits, B drops. The last two, Controller and Graphics side by side, open their own rows over the same screen
 	if (!bInputOpen)
 	{
 		return;
@@ -647,6 +648,14 @@ void ANMFrontEndGameMode::StepOptions(const FMenuPad& P)
 		if (bControls)
 		{
 			StepControls(P);
+		}
+		return;
+	}
+	if (bGraphics || UpdateCount - GraphicsAt < ControlsFade)
+	{
+		if (bGraphics)
+		{
+			StepGraphics(P);
 		}
 		return;
 	}
@@ -663,11 +672,24 @@ void ANMFrontEndGameMode::StepOptions(const FMenuPad& P)
 		CutToScreen(ENMFEScreen::Main);
 		return;
 	}
-	if (OptionRow == OptionControllerRow)
+	if (OptionRow >= OptionControllerRow)
 	{
 		if (P.Pressed & KA)
 		{
-			EnterControls(true);
+			if (OptionRow == OptionControllerRow)
+			{
+				EnterControls(true);
+			}
+			else
+			{
+				EnterGraphics(true);
+			}
+			return;
+		}
+		if (P.Repeat & (KLeft | KRight))
+		{
+			OptionRow = OptionRow == OptionControllerRow ? OptionGraphicsRow : OptionControllerRow;
+			Sfx(0x401);
 			return;
 		}
 	}
@@ -679,12 +701,12 @@ void ANMFrontEndGameMode::StepOptions(const FMenuPad& P)
 	}
 	if (P.Repeat & KUp)
 	{
-		OptionRow = (OptionRow + OptionRows) % (OptionRows + 1);
+		OptionRow = (FMath::Min(OptionRow, OptionControllerRow) + OptionRows) % (OptionRows + 1);
 		Sfx(0x401);
 	}
 	else if ((P.Repeat & KDown) || (P.Pressed & KA))
 	{
-		OptionRow = (OptionRow + 1) % (OptionRows + 1);
+		OptionRow = (FMath::Min(OptionRow, OptionControllerRow) + 1) % (OptionRows + 1);
 		Sfx(0x401);
 	}
 }
@@ -867,6 +889,179 @@ void ANMFrontEndGameMode::StepControls(const FMenuPad& P)
 				PC->TakePressedKeys();
 			}
 			Sfx(0x402);
+		}
+	}
+}
+
+float ANMFrontEndGameMode::GetGraphicsBlend() const
+{
+	const float T = FMath::Clamp(float(UpdateCount - GraphicsAt) / ControlsFade, 0.f, 1.f);
+	return bGraphics ? T : 1.f - T;
+}
+
+int32 ANMFrontEndGameMode::GetGraphicsKeepSeconds() const
+{
+	return GraphicsKeepUntil > 0. ? FMath::Max(0, FMath::CeilToInt32(GraphicsKeepUntil - FPlatformTime::Seconds())) : -1;
+}
+
+TArray<int32> ANMFrontEndGameMode::GraphicsColumnRows(int32 Column)
+{
+	TArray<int32> Out;
+	if (const UNMGraphicsData* Data = UNMGraphicsData::Get())
+	{
+		for (int32 I = 0; I < Data->Rows.Num(); ++I)
+		{
+			if (Data->Rows[I].Column == Column)
+			{
+				Out.Add(I);
+			}
+		}
+	}
+	return Out;
+}
+
+void ANMFrontEndGameMode::EnterGraphics(bool bEnter)
+{
+	const UNMGameUserSettings* Settings = UNMGameUserSettings::Get();
+	if (bEnter && (!Settings || !UNMGraphicsData::Get()))
+	{
+		Sfx(0x403);
+		return;
+	}
+	if (bEnter)
+	{
+		GraphicsEdit = GraphicsWas = Settings->Read();
+	}
+	bGraphics = bEnter;
+	GraphicsAt = UpdateCount;
+	GraphicsRow = GraphicsColumn = 0;
+	GraphicsKeepUntil = 0.;
+	Sfx(bEnter ? 0x402 : 0x403);
+	UE_LOG(LogNMFEMenu, Log, TEXT("NMFE graphics %s"), bEnter ? TEXT("open") : TEXT("closed"));
+}
+
+void ANMFrontEndGameMode::ApplyGraphics()
+{
+	UNMGameUserSettings* Settings = UNMGameUserSettings::Get();
+	const UNMGraphicsData* Data = UNMGraphicsData::Get();
+	if (!Settings || !Data)
+	{
+		return;
+	}
+	Sfx(0x413);
+	if (Settings->ApplyEdit(GraphicsEdit))
+	{
+		GraphicsKeepUntil = FPlatformTime::Seconds() + Data->KeepSeconds;
+		GraphicsKeepChoice = 0;
+	}
+	GraphicsWas = GraphicsEdit;
+}
+
+void ANMFrontEndGameMode::StepGraphics(const FMenuPad& P)
+{
+	const UNMGraphicsData* Data = UNMGraphicsData::Get();
+	UNMGameUserSettings* Settings = UNMGameUserSettings::Get();
+	if (!Data || !Settings)
+	{
+		EnterGraphics(false);
+		return;
+	}
+	if (GraphicsKeepUntil > 0.)
+	{
+		const bool bLate = FPlatformTime::Seconds() >= GraphicsKeepUntil;
+		const bool bAnswer = (P.Pressed & (KA | KStart)) != 0;
+		if (bLate || (P.Pressed & KBack) || bAnswer)
+		{
+			const bool bKeep = !bLate && bAnswer && GraphicsKeepChoice == 0;
+			if (bKeep)
+			{
+				Settings->KeepDisplay();
+			}
+			else
+			{
+				Settings->RevertDisplay();
+			}
+			GraphicsKeepUntil = 0.;
+			GraphicsEdit = GraphicsWas = Settings->Read();
+			Sfx(bKeep ? 0x402 : 0x403);
+		}
+		else if (P.Repeat & (KLeft | KRight))
+		{
+			GraphicsKeepChoice ^= 1;
+			Sfx(0x401);
+		}
+		return;
+	}
+	if (P.Pressed & KBack)
+	{
+		EnterGraphics(false);
+		return;
+	}
+	if (P.Pressed & KStart)
+	{
+		ApplyGraphics();
+		return;
+	}
+	const TArray<int32> Column = GraphicsColumnRows(GraphicsColumn);
+	const auto Selectable = [&](const TArray<int32>& Of, int32 R) { return Of.IsValidIndex(R) && NMGraphics::CanChange(Data->Rows[Of[R]], GraphicsEdit); };
+	if (P.Repeat & (KUp | KDown))
+	{
+		// the rows, then the buttons under them, round and round
+		const int32 Step = (P.Repeat & KDown) ? 1 : -1;
+		const int32 N = Column.Num() + 1;
+		int32 At = GraphicsRow < 0 ? Column.Num() : GraphicsRow;
+		do
+		{
+			At = (At + Step + N) % N;
+		}
+		while (At < Column.Num() && !Selectable(Column, At));
+		GraphicsRow = At == Column.Num() ? -1 : At;
+		Sfx(0x401);
+		return;
+	}
+	if (GraphicsRow < 0)
+	{
+		if (P.Repeat & (KLeft | KRight))
+		{
+			GraphicsColumn ^= 1;
+			Sfx(0x401);
+		}
+		else if (P.Pressed & KA)
+		{
+			if (GraphicsColumn == 0)
+			{
+				ApplyGraphics();
+			}
+			else
+			{
+				GraphicsEdit = Settings->Defaults();
+				Sfx(0x405);
+				UE_LOG(LogNMFEMenu, Log, TEXT("NMFE graphics: the defaults, not applied yet"));
+			}
+		}
+		return;
+	}
+	if ((P.Repeat & (KLeft | KRight)) && Selectable(Column, GraphicsRow))
+	{
+		const FNMGraphicsRow& Row = Data->Rows[Column[GraphicsRow]];
+		NMGraphics::Cycle(Row, GraphicsEdit, (P.Repeat & KRight) != 0);
+		Sfx(0x405);
+		UE_LOG(LogNMFEMenu, Log, TEXT("NMFE graphics: %s = %s"), *Row.Label, *NMGraphics::NameOf(Row, GraphicsEdit));
+	}
+	else if (P.Pressed & KA)
+	{
+		// left and right change the value, so A crosses to the other column
+		const TArray<int32> Other = GraphicsColumnRows(GraphicsColumn ^ 1);
+		int32 To = FMath::Min(GraphicsRow, Other.Num() - 1);
+		while (To >= 0 && !Selectable(Other, To))
+		{
+			--To;
+		}
+		if (To >= 0)
+		{
+			GraphicsColumn ^= 1;
+			GraphicsRow = To;
+			Sfx(0x401);
 		}
 	}
 }
@@ -1434,7 +1629,8 @@ void UNMFrontEndWidget::DrawOptions(const ANMFrontEndGameMode* GM)
 		: GM->IsPpvOptions() ? 0x4498 : 0x449E);
 	const float Rows = float(GM->GetRowsAlpha(ENMFEScreen::Options)) / 255.f;
 	const float Blend = GM->GetControlsBlend();
-	AlphaScale = Rows * (1.f - Blend);
+	const float Graphics = GM->GetGraphicsBlend();
+	AlphaScale = Rows * (1.f - Blend) * (1.f - Graphics);
 	if (AlphaScale > 0.f)
 	{
 		DrawOptionsRows(GM);
@@ -1443,6 +1639,11 @@ void UNMFrontEndWidget::DrawOptions(const ANMFrontEndGameMode* GM)
 	{
 		AlphaScale = Rows * Blend;
 		DrawControlsRows(GM, AlphaScale);
+	}
+	if (Graphics > 0.f)
+	{
+		AlphaScale = Rows * Graphics;
+		DrawGraphicsRows(GM, AlphaScale);
 	}
 	AlphaScale = 1.f;
 	if (GM->IsKotrOptions())
@@ -1460,7 +1661,7 @@ void UNMFrontEndWidget::DrawOptionsRows(const ANMFrontEndGameMode* GM)
 {
 	UTexture2D* Chip = File(0x4582);
 	const int32 Row = GM->GetOptionRow();
-	const bool bFull = GM->GetRowsAlpha(ENMFEScreen::Options) == 255 && GM->GetControlsBlend() == 0.f;
+	const bool bFull = GM->GetRowsAlpha(ENMFEScreen::Options) == 255 && GM->GetControlsBlend() == 0.f && GM->GetGraphicsBlend() == 0.f;
 	for (int32 I = 0; I < OptionRows; ++I)
 	{
 		const float Y = MenuY(OptionTop + OptionStep * I);
@@ -1484,16 +1685,31 @@ void UNMFrontEndWidget::DrawOptionsRows(const ANMFrontEndGameMode* GM)
 			PutPlain(Tex(FString::Printf(TEXT("txt_opt_%d_%d"), I == 7 ? 1 : I, J)), CX, Y, 44.f, 14.f, bChosen ? FLinearColor::White : FLinearColor(1.f, 1.f, 1.f, 0.55f));
 		}
 	}
-	// Controller (0, 75): opens the Controls rows; the King of the Ring's and Pay Per View's options leave it off
+	// Controller and Graphics open their own rows; the King of the Ring's and Pay Per View's options leave both off
 	const float CY = MenuY(OptionControllerY);
 	const bool bController = !GM->IsKotrOptions() && !GM->IsPpvOptions();
-	const bool bControllerFocus = bController && bFull && Row == OptionControllerRow;
-	if (bControllerFocus)
+	const auto Button = [&](int32 ButtonRow, float U0, float U1)
 	{
-		Put(File(0x4583), MenuX(-128.f), CY - 9.f, MenuX(128.f), CY + 9.f, Srgb(0x30, 0xD0, 0x30, 0.85f));
+		const bool bFocus = bController && bFull && Row == ButtonRow;
+		if (bFocus)
+		{
+			Put(File(0x4583), MenuX(U0) - 9.6f, CY - 9.f, MenuX(U1) + 9.6f, CY + 9.f, Srgb(0x30, 0xD0, 0x30, 0.85f));
+		}
+		Put(Chip, MenuX(U0), CY - 7.5f, MenuX(U1), CY + 7.5f, FLinearColor(1.f, 1.f, 1.f, bController ? 1.f : 0.5f));
+		return bFocus ? Srgb(255, 150, 0) : FLinearColor(1.f, 1.f, 1.f, bController ? 1.f : 0.5f);
+	};
+	const UNMGraphicsData* Graphics = UNMGraphicsData::Get();
+	if (bController && Graphics)
+	{
+		const FLinearColor C = Button(OptionControllerRow, -120.f, -5.f);
+		PutPlain(Tex(TEXT("txt_opt_controller")), MenuX(-62.5f), CY, 90.f, 14.f, C);
+		const FLinearColor G = Button(OptionGraphicsRow, 5.f, 120.f);
+		PutMenuText(Graphics->Title, MenuX(62.5f), CY, 14.f / 17.f, 120.f, 0, G);
 	}
-	Put(Chip, MenuX(-120.f), CY - 7.5f, MenuX(120.f), CY + 7.5f, FLinearColor(1.f, 1.f, 1.f, bController ? 1.f : 0.5f));
-	PutPlain(Tex(TEXT("txt_opt_controller")), 240.f, CY, 90.f, 14.f, bControllerFocus ? Srgb(255, 150, 0) : FLinearColor(1.f, 1.f, 1.f, bController ? 1.f : 0.5f));
+	else
+	{
+		PutPlain(Tex(TEXT("txt_opt_controller")), 240.f, CY, 90.f, 14.f, Button(OptionControllerRow, -120.f, 120.f));
+	}
 	if (bController)
 	{
 		PutPlain(Tex(TEXT("txt_decision")), 420.f, 217.f, 90.f, 16.f);
@@ -1607,3 +1823,85 @@ void UNMFrontEndWidget::DrawControlsRows(const ANMFrontEndGameMode* GM, float Al
 	PutMenuText(Data->ResetToDefaults, 240.f, RY, TextScale, 150.f, 0, bResetFocus ? Orange : FLinearColor::White);
 }
 
+void UNMFrontEndWidget::DrawGraphicsRows(const ANMFrontEndGameMode* GM, float Alpha)
+{
+	const UNMGraphicsData* Data = UNMGraphicsData::Get();
+	if (!Data)
+	{
+		return;
+	}
+	const bool bFull = Alpha >= 1.f && GM->IsGraphics();
+	if (GM->GetGraphicsKeepSeconds() >= 0)
+	{
+		DrawGraphicsKeep(GM, bFull);
+		return;
+	}
+	constexpr float TextScale = 14.f / 17.f;
+	constexpr float RowTop = -30.f, RowStep = 14.5f, ButtonV = 80.f;
+	static const float LabelX[2] = { MenuX(-160.f), MenuX(2.f) };
+	static const float ValueX[2] = { MenuX(-52.f), MenuX(113.f) };
+	constexpr float ValueHalf = 46.f;
+	UTexture2D* Chip = File(0x4582);
+	UTexture2D* Glow = File(0x4583);
+	const FLinearColor Orange = Srgb(255, 150, 0), GlowC = Srgb(0x30, 0xD0, 0x30, 0.85f), Grey = Srgb(0x80, 0x80, 0x80);
+	const FLinearColor Dim(1.f, 1.f, 1.f, 0.5f);
+	const FNMGraphicsEdit& Edit = GM->GetGraphicsEdit();
+	for (int32 Col = 0; Col < 2; ++Col)
+	{
+		const TArray<int32> Rows = ANMFrontEndGameMode::GraphicsColumnRows(Col);
+		for (int32 R = 0; R < Rows.Num(); ++R)
+		{
+			const FNMGraphicsRow& Row = Data->Rows[Rows[R]];
+			const float Y = MenuY(RowTop + RowStep * R);
+			const bool bCan = NMGraphics::CanChange(Row, Edit);
+			const bool bFocus = bFull && GM->GetGraphicsColumn() == Col && GM->GetGraphicsRow() == R;
+			const float X = ValueX[Col];
+			if (bFocus)
+			{
+				Put(Glow, LabelX[Col] - 6.f, Y - 9.f, X - ValueHalf, Y + 9.f, GlowC);
+			}
+			PutMenuText(Row.Label, LabelX[Col], Y, TextScale, X - ValueHalf - LabelX[Col] - 4.f, -1, bFocus ? Orange : bCan ? FLinearColor::White : Dim);
+			Put(Chip, X - ValueHalf, Y - 6.5f, X + ValueHalf, Y + 6.5f, bFocus ? FLinearColor::White : bCan ? Grey : Srgb(0x80, 0x80, 0x80, 0.5f));
+			PutMenuText(NMGraphics::NameOf(Row, Edit), X, Y, TextScale, ValueHalf * 2.f - 26.f, 0, bCan ? FLinearColor::White : Dim);
+			if (bFocus)
+			{
+				PutPlain(Tex(TEXT("txt_cat_l")), X - ValueHalf + 7.f, Y, 10.f, 10.f);
+				PutPlain(Tex(TEXT("txt_cat_r")), X + ValueHalf - 7.f, Y, 10.f, 10.f);
+			}
+		}
+	}
+	const float BY = MenuY(ButtonV);
+	const FString Buttons[2] = { Data->Apply, Data->ResetToDefaults };
+	for (int32 I = 0; I < 2; ++I)
+	{
+		const float X = MenuX(I == 0 ? -65.f : 65.f);
+		const bool bFocus = bFull && GM->GetGraphicsRow() < 0 && GM->GetGraphicsColumn() == I;
+		if (bFocus)
+		{
+			Put(Glow, X - 74.f, BY - 9.f, X + 74.f, BY + 9.f, GlowC);
+		}
+		Put(Chip, X - 68.f, BY - 7.5f, X + 68.f, BY + 7.5f, FLinearColor::White);
+		PutMenuText(Buttons[I], X, BY, TextScale, 128.f, 0, bFocus ? Orange : I == 0 && !GM->IsGraphicsChanged() ? Dim : FLinearColor::White);
+	}
+}
+
+void UNMFrontEndWidget::DrawGraphicsKeep(const ANMFrontEndGameMode* GM, bool bFull)
+{
+	const UNMGraphicsData* Data = UNMGraphicsData::Get();
+	const FLinearColor Orange = Srgb(255, 150, 0);
+	PutMenuText(Data->KeepQuestion, 240.f, MenuY(0.f), 1.f, 300.f, 0, FLinearColor::White);
+	PutMenuText(Data->KeepCountdown.Replace(TEXT("%d"), *FString::FromInt(GM->GetGraphicsKeepSeconds())), 240.f, MenuY(18.f), 14.f / 17.f, 300.f, 0, FLinearColor(1.f, 1.f, 1.f, 0.75f));
+	const FString Answers[2] = { Data->Keep, Data->GoBack };
+	const float Y = MenuY(46.f);
+	for (int32 I = 0; I < 2; ++I)
+	{
+		const float X = MenuX(I == 0 ? -50.f : 50.f);
+		const bool bFocus = bFull && GM->GetGraphicsKeepChoice() == I;
+		if (bFocus)
+		{
+			Put(File(0x4583), X - 56.f, Y - 9.f, X + 56.f, Y + 9.f, Srgb(0x30, 0xD0, 0x30, 0.85f));
+		}
+		Put(File(0x4582), X - 50.f, Y - 7.5f, X + 50.f, Y + 7.5f, FLinearColor::White);
+		PutMenuText(Answers[I], X, Y, 14.f / 17.f, 92.f, 0, bFocus ? Orange : FLinearColor::White);
+	}
+}

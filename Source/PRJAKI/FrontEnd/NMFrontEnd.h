@@ -12,6 +12,7 @@
 #include "Core/NMTypes.h"
 #include "Core/NMGames.h"
 #include "Core/NMControls.h"
+#include "Core/NMGraphics.h"
 #include "Arena/NMArena.h"
 #include "Match/NMMatchGameMode.h"
 #include "Core/NMData.h"
@@ -447,6 +448,18 @@ public:
 	bool IsLayoutConnected(int32 Layout) const;
 	/** The data rows of a column, in order (indices into DA_Controls' rows). */
 	static TArray<int32> ControlsColumnRows(int32 Column);
+	/** The Graphics screen inside Options (Docs/PRJAKI_Graphics.md). */
+	bool IsGraphics() const { return bGraphics; }
+	float GetGraphicsBlend() const;
+	int32 GetGraphicsColumn() const { return GraphicsColumn; }
+	/** -1 the buttons under the rows (column 0 Apply, 1 Reset to Defaults), else the row in the column. */
+	int32 GetGraphicsRow() const { return GraphicsRow; }
+	const FNMGraphicsEdit& GetGraphicsEdit() const { return GraphicsEdit; }
+	bool IsGraphicsChanged() const { return !(GraphicsEdit == GraphicsWas); }
+	/** Seconds left to keep a display change, or -1 when none waits for an answer. */
+	int32 GetGraphicsKeepSeconds() const;
+	int32 GetGraphicsKeepChoice() const { return GraphicsKeepChoice; }
+	static TArray<int32> GraphicsColumnRows(int32 Column);
 	bool IsRoomMoving() const { return RoomMove >= 0 || RoomPendingTo >= 0; }
 
 	struct FItemFade
@@ -493,6 +506,9 @@ private:
 	void StepOptions(const FMenuPad& P);
 	void StepControls(const FMenuPad& P);
 	void EnterControls(bool bEnter);
+	void StepGraphics(const FMenuPad& P);
+	void EnterGraphics(bool bEnter);
+	void ApplyGraphics();
 	void StepMatchTab(const FMenuPad& P);
 	void StepPlayerTab(const FMenuPad& P);
 	void StepRulesTab(const FMenuPad& P);
@@ -765,6 +781,13 @@ private:
 	int32 ControlsWaitAt = 0;
 	bool bControlsCopied = false;
 	TArray<FNMControlLayout> ControlsEdit;   // part of Options' copy
+	bool bGraphics = false;
+	int32 GraphicsAt = -100;
+	int32 GraphicsColumn = 0;
+	int32 GraphicsRow = 0;
+	FNMGraphicsEdit GraphicsEdit, GraphicsWas;   // its own copy: Apply commits, B drops
+	double GraphicsKeepUntil = 0.;
+	int32 GraphicsKeepChoice = 0;
 	int32 MusicPlaying = 0;
 	bool bRoomShown = false;
 	bool bFromTitle = false;
@@ -1002,6 +1025,8 @@ private:
 	void DrawArenaRows(const ANMFrontEndGameMode* GM);
 	void DrawOptionsRows(const ANMFrontEndGameMode* GM);
 	void DrawControlsRows(const ANMFrontEndGameMode* GM, float Alpha);
+	void DrawGraphicsRows(const ANMFrontEndGameMode* GM, float Alpha);
+	void DrawGraphicsKeep(const ANMFrontEndGameMode* GM, bool bFull);
 	/** Text in No Mercy's menu font (DA_Font_NmMenu), scaled to fit MaxW; Align -1 left, 0 centre, 1 right. */
 	void PutMenuText(const FString& Text, float X, float Y, float Scale, float MaxW, int32 Align, const FLinearColor& Color);
 	void DrawTab(const ANMFrontEndGameMode* GM);

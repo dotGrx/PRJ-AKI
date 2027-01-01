@@ -174,6 +174,7 @@ namespace NMPaths
 	inline constexpr const TCHAR* VPW2NameFont = TEXT("/Game/VPW2/HUD/DA_Font_Vpw2Names.DA_Font_Vpw2Names");
 	inline constexpr const TCHAR* NoMercyMenuFont = TEXT("/Game/NoMercy/FrontEnd/DA_Font_NmMenu.DA_Font_NmMenu");
 	inline constexpr const TCHAR* ControlsData = TEXT("/Game/Core/Data/DA_Controls.DA_Controls");
+	inline constexpr const TCHAR* GraphicsData = TEXT("/Game/Core/Data/DA_Graphics.DA_Graphics");
 	inline constexpr const TCHAR* StoryBoxFonts = TEXT("/Game/NoMercy/StoryScenes/UI/DA_StoryBoxFonts.DA_StoryBoxFonts");
 	inline constexpr const TCHAR* DefJamVictoryHud = TEXT("/Game/DefJam/Vendetta/HUD/DA_DJ_VictoryHud.DA_DJ_VictoryHud");
 	inline constexpr const TCHAR* DefJamShoulders = TEXT("/Game/DefJam/Vendetta/Animation/DA_DJ_Shoulders.DA_DJ_Shoulders");

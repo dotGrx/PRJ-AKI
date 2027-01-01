@@ -97,6 +97,8 @@ These are the defaults. You can change them for the keyboard and for each contro
 
 The left stick also moves your wrestler. **Tab**, or **View** on a controller, opens the debug menu during a match.
 
+Resolution, display mode, frame limit, anti-aliasing and quality are under **Options > Graphics**. They only apply when the game runs on its own, not inside the editor.
+
 ## What's in the repository
 
 | Folder | Contents |

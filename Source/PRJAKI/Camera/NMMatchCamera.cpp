@@ -31,6 +31,7 @@ void NMNeutralPostProcess(FPostProcessSettings& PP)
 }
 
 #include "Core/NMData.h"
+#include "Core/NMGraphics.h"
 #include "Wrestler/NMWrestler.h"
 #include "Match/NMReferee.h"
 #include "Arena/NMRingActor.h"
@@ -144,6 +145,18 @@ void ANMMatchCamera::ApplyAmbientOcclusion()
 	}
 	// The dynamic instance holds only the match's changes; the rest comes from the look's own instance.
 	AOMaterial->ClearParameterValues();
+	// the player's graphics settings go under the match's own changes
+	const UNMGameUserSettings* Settings = UNMGameUserSettings::Get();
+	const int32 Quality = Settings && !GIsEditor ? Settings->GetAmbientOcclusion() : 3;
+	if (Quality == 1 || Quality == 2)
+	{
+		AOMaterial->SetScalarParameterValue(TEXT("Samples"), FMath::Min(AOQualitySamples[Quality - 1], AmbientOcclusionLookValue(TEXT("Samples"), 32.f)));
+	}
+	if (Settings && !GIsEditor && !Settings->IsAntiAliasingTemporal() && AmbientOcclusionLookValue(TEXT("Noise"), 2.f) > 1.5f)
+	{
+		// a grain that moves every frame only smooths out over frames
+		AOMaterial->SetScalarParameterValue(TEXT("Noise"), 1.f);
+	}
 	for (const TPair<FName, float>& C : AOChanged)
 	{
 		AOMaterial->SetScalarParameterValue(C.Key, C.Value);
@@ -162,7 +175,7 @@ void ANMMatchCamera::ApplyAmbientOcclusion()
 	{
 		if (B.Object == AOMaterial)
 		{
-			B.Weight = bAOOn ? 1.f : 0.f;
+			B.Weight = bAOOn && Quality > 0 ? 1.f : 0.f;
 		}
 	}
 }
