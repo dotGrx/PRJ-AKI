@@ -39,6 +39,7 @@ void ANMWrestler::ExpressInRing(const ANMRingActor* To)
 	PrevGround = C.Point(PrevGround);
 	BeginGround = C.Point(BeginGround);
 	PosedPelvis = C.Point(PosedPelvis);
+	PosedGround = C.Point(PosedGround);
 	RebaseAnchor = C.Point(RebaseAnchor);
 	SeatGround = C.Point(SeatGround);
 	GroundTarget = C.Point(GroundTarget);
@@ -51,7 +52,7 @@ void ANMWrestler::ExpressInRing(const ANMRingActor* To)
 	{
 		*D = C.Dir(*D);
 	}
-	for (float* Y : { &Facing, &PrevFacing, &LockTargetFacing, &SeatFacing, &DiveFace, &RunTarget, &PickFacingTarget, &PinFacingTarget, &CornerBootYaw, &ObjTurnYaw })
+	for (float* Y : { &PosedFacing, &Facing, &PrevFacing, &LockTargetFacing, &SeatFacing, &DiveFace, &RunTarget, &PickFacingTarget, &PinFacingTarget, &CornerBootYaw, &ObjTurnYaw })
 	{
 		*Y = C.Yaw(*Y);
 	}

@@ -954,7 +954,7 @@ void ANMWrestler::StepLadderFight(const FNMPadFrame& Pad)
 bool ANMWrestler::LadderStrikeReaches() const
 {
 	// func_8012069C: both modes use the strikes' own joint test against his head / pelvis
-	return Opponent && Opponent->IsStrikeTarget() && RunAttackContact();
+	return Opponent && Opponent->IsStrikeTarget() && StrikeContact();
 }
 
 bool ANMWrestler::StrikeLadder()
@@ -974,7 +974,7 @@ bool ANMWrestler::StrikeLadder()
 	{
 		FVector2D Centre;
 		float R = 0.f, Y = 0.f;
-		bReach = HeldObject && HeldObject->HitCircle(PelvisWorld(), Centre, R, Y)
+		bReach = HeldObject && HeldObject->HitCircle(PosedPelvis, Centre, R, Y)
 			&& FVector2D::Distance(Centre, FVector2D(LP)) <= R + 60.f && Y >= LP.Z - 126.f && Y <= LP.Z + 126.f;
 	}
 	else
@@ -1001,7 +1001,7 @@ bool ANMWrestler::StrikeLadder()
 	}
 	if (bWeaponSwing)
 	{
-		Kind = WeaponSwingKind == 1 ? 8 : 7;
+		Kind = WeaponSwingKind == 2 ? 4 : WeaponSwingKind == 1 ? 8 : 7;
 		if (HeldObject)
 		{
 			HeldObject->PlaySound(this, 0);

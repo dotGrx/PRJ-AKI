@@ -854,8 +854,6 @@ public:
 	/** Running = 2 x walk forward. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Locomotion") float RunMultiplier = 2.f;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Locomotion", meta = (ToolTip = "How fast he turns toward the opponent, in degrees per frame.")) float TurnRate = 30.f;
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Locomotion") float BodyRadius = 24.f;
-	/** Rope line (wrestlers' centres stay within +-(RopeHalf - BodyRadius)). */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ring") float RopeHalf = 230.f;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ring") float MatHeight = 90.f;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sound", meta = (ToolTip = "Animation sound event code to sound effect id (-1 = silent).")) TArray<int32> SoundCodeToSfx;
@@ -884,8 +882,6 @@ public:
 	/** Weak strikes: near slot below this distance, far slot at or beyond. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Strike") float StrikeNearDistance = 100.f;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Strike") float StrikeRange = 110.f;
-	/** Strike connects when the two animated pelvises are this close during the hit window. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Strike") float StrikeReach = 85.f;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Down") int32 DownFrames = 75;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Down") int32 DazedFrames = 40;
 

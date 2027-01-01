@@ -217,10 +217,7 @@ bool ANMWrestler::SettleLyingLoop()
 
 void ANMWrestler::BackToLying(int32 Posture)
 {
-	const int32 Keep = DownCount, Held = DownTimer;
-	GoDown(Posture >= 20 && Posture <= 47 ? Posture : DownPosture);
-	DownCount = Keep;
-	DownTimer = Held;
+	ReturnToLying(Posture);
 	LastAction = FString::Printf(TEXT("down (%d upd)"), DownTimer);
 }
 
@@ -1244,6 +1241,33 @@ void ANMWrestler::StepGroundVictim(const FNMPadFrame& Pad)
 	}
 }
 
+bool ANMWrestler::TryRollOver()
+{
+	ANMWrestler* V = Opponent;
+	if (!V || (V->F80 & 9) != 8 || Location != V->Location || Location == ENMLocation::Apron)
+	{
+		return false;
+	}
+	const FVector2D Me = PelvisWorld();
+	FVector2D Centre;
+	float Radius = 0.f;
+	V->LyingEllipse(Me, Centre, Radius);
+	if (FVector2D::Distance(Me, Centre) >= 100.f + Radius)
+	{
+		return false;
+	}
+	ReleaseHeld(0);
+	WalkDir = -1;
+	SetState(ENMState::RollOver, ENMSet::Pair);
+	RollStep = 0;
+	Ground9C = 0;
+	V->SetState(ENMState::RolledOver, ENMSet::Pair);
+	V->RollStep = 0;
+	V->WalkDir = -1;
+	LastAction = TEXT("walks over to roll him over");
+	return true;
+}
+
 void ANMWrestler::StepRollOver()
 {
 	// state 0x36 (func_80111AF0)
@@ -1253,21 +1277,55 @@ void ANMWrestler::StepRollOver()
 		SetState(ENMState::Recover);
 		return;
 	}
+	// where he stands by the lying man, from D_80146190: across, along, and his facing against the other's
+	static constexpr float Spot[4][3] = { { 0.f, -130.f, 0.f }, { -100.f, -25.f, 90.f }, { 0.f, 150.f, 180.f }, { 100.f, -25.f, -90.f } };
+	const auto SideOf = [this, V]()
+	{
+		const int32 D = Wrap12(ToNM(V->Facing) - ToNM(YawToOpponent()));
+		const int32 Side = FMath::Abs(D) > 0x600 ? 2 : FMath::Abs(D) < 0x200 ? 0 : (D >= 0 ? 3 : 1);
+		return (V->DownPosture & 1) ? (Side + 2) & 3 : Side;
+	};
 	switch (RollStep)
 	{
+	case 0:
+	{
+		F80 |= 1;
+		UAnimMontage* Walk = BaseAnim(GWalkFields[GWalkIndex(FMath::FindDeltaAngleDegrees(Facing, 90.f))]);
+		PlayAnim(Walk ? Walk : BaseAnim("Idle"), true, 3);
+		RollStep = 1;
+		return;
+	}
+	case 1:
+	{
+		const float* At = Spot[SideOf()];
+		const float Sign = (V->DownPosture & 1) ? -1.f : 1.f;
+		RollFacing = FRotator::NormalizeAxis(V->Facing - At[2] + (Sign < 0.f ? 180.f : 0.f));
+		PathBegin(V->Ground + GDir(V->Facing - 90.f) * (Sign * At[0]) + GDir(V->Facing) * (Sign * At[1]));
+		RollStep = 2;
+		[[fallthrough]];
+	}
+	case 2:
+	{
+		F80 |= 1;
+		PathCollide(2.f, GMaskWhole);
+		const bool bPathDone = PathAdvance();
+		const bool bTurned = FMath::Abs(FMath::FindDeltaAngleDegrees(Facing, RollFacing)) <= NM::AngleToDeg(0x71);
+		TurnToward(RollFacing, NM::AngleToDeg(0x71));
+		if (bPathDone && bTurned)
+		{
+			PlayNM(0x2F88, 2);
+			RollStep = 3;
+		}
+		return;
+	}
 	case 3:
 	{
 		if (AnimA2() > 0)
 		{
 			return;
 		}
-		const int32 D = Wrap12(ToNM(V->Facing) - ToNM(YawToOpponent()));
-		int32 Side = FMath::Abs(D) > 0x600 ? 2 : FMath::Abs(D) < 0x200 ? 0 : (D >= 0 ? 3 : 1);
+		const int32 Side = SideOf();
 		const bool bFaceDown = (V->DownPosture & 1) != 0;
-		if (bFaceDown)
-		{
-			Side = (Side + 2) & 3;
-		}
 		RollSide = Side;
 		RollAnimId = (bFaceDown ? 0x3046 : 0x304E) + 2 * Side;
 		PlayNM(RollAnimId, 0);

@@ -1409,8 +1409,13 @@ bool ANMObject::LogicBoneWorld(const ANMWrestler* W, int32 Frame, const TCHAR* B
 
 bool ANMObject::LogicBoneWorldAt(const ANMWrestler* W, float Seconds, const TCHAR* Bone, FTransform& Out)
 {
-	const UAnimMontage* Seq = W ? W->CurAnim.Get() : nullptr;
-	if (!Seq || !Seq->GetSkeleton() || !W->Mesh)
+	// the drawn transform (the posed model at the logic base / facing)
+	return W && LogicBonePose(W, W->CurAnim.Get(), Seconds, ANMWrestler::DrawnActorTransform(W->Ground, W->BaseZ(), W->Facing), Bone, Out);
+}
+
+bool ANMObject::LogicBonePose(const ANMWrestler* W, const UAnimMontage* Seq, float Seconds, const FTransform& Actor, const TCHAR* Bone, FTransform& Out)
+{
+	if (!W || !Seq || !Seq->GetSkeleton() || !W->Mesh)
 	{
 		return false;
 	}
@@ -1433,19 +1438,17 @@ bool ANMObject::LogicBoneWorldAt(const ANMWrestler* W, float Seconds, const TCHA
 		NMMontages::Source(Seq)->GetBoneTransform(L, FSkeletonPoseBoneIndex(I), Ctx, false);
 		Comp = Comp * L;
 	}
-	// the drawn transform (the posed model at the logic base / facing)
-	const FTransform Actor = ANMWrestler::DrawnActorTransform(W->Ground, W->BaseZ(), W->Facing);
 	Out = Comp * W->Mesh->GetRelativeTransform() * Actor;
 	return true;
 }
 
-void ANMObject::GetHeldContactsAt(int32 Frame, TArray<FVector>& Out) const
+void ANMObject::GetHeldContacts(TArray<FVector>& Out) const
 {
 	Out.Reset();
 	const ANMWrestler* H = Holder.Get();
 	const USkeletalMeshComponent* M = H ? H->GetBodyMesh() : nullptr;
 	FTransform Hand;
-	if (!M || !LogicBoneWorld(H, Frame, TEXT("hand.R"), Hand))
+	if (!M || !H->PosedBone(TEXT("hand.R"), Hand))
 	{
 		GetContactWorld(Out);
 		return;
@@ -1490,9 +1493,9 @@ bool ANMObject::GetHeldEndsAt(float Seconds, FVector& OutA, FVector& OutB) const
 bool ANMObject::HitCircle(const FVector2D& From, FVector2D& OutCentre, float& OutRadius, float& OutY) const
 {
 	TArray<FVector> Pts;
-	if (const ANMWrestler* H = Holder.Get())
+	if (Holder.IsValid())
 	{
-		GetHeldContactsAt(H->AnimFrame - 1, Pts);
+		GetHeldContacts(Pts);
 	}
 	else
 	{
@@ -1525,9 +1528,9 @@ bool ANMObject::CircleHits(const FVector2D& From, const ANMWrestler* V) const
 	}
 	// the points: held = the holder's pose shown after the previous update
 	TArray<FVector> Pts;
-	if (const ANMWrestler* H = Holder.Get())
+	if (Holder.IsValid())
 	{
-		GetHeldContactsAt(H->AnimFrame - 1, Pts);
+		GetHeldContacts(Pts);
 	}
 	else
 	{
@@ -1548,18 +1551,14 @@ bool ANMObject::CircleHits(const FVector2D& From, const ANMWrestler* V) const
 	}
 	const FVector2D Centre = 0.5f * (FVector2D(Near) + FVector2D(Far));
 	const float R = 0.5f * FVector2D::Distance(FVector2D(Near), FVector2D(Far));
-	// the victim: joints 1..19 of his logic pose; the head and the pelvis with their roster radii (-NMOldHitRadii: 13.5 / 26)
-	static const TCHAR* const Joints[20] = { nullptr, TEXT("pelvis"), TEXT("abdomen"), TEXT("chest"), TEXT("neck"), TEXT("head"),
-		TEXT("shin.L"), TEXT("thigh.L"), TEXT("foot.L"), TEXT("hand.L"), TEXT("fingers.L"), TEXT("forearm.L"), TEXT("upper_arm.L"),
-		TEXT("shin.R"), TEXT("thigh.R"), TEXT("foot.R"), TEXT("forearm.R"), TEXT("hand.R"), TEXT("fingers.R"), TEXT("upper_arm.R") };
+	// the victim: joints 1..19 of the pose shown after the previous update; the head and the pelvis with their roster radii (-NMOldHitRadii: 13.5 / 26)
 	float MinY = TNumericLimits<float>::Max();
 	FVector2D Head(V->PelvisWorld()), Pelvis(V->PelvisWorld());
 	for (int32 K = 1; K <= 19; ++K)
 	{
-		FTransform J;
-		if (LogicBoneWorld(V, V->AnimFrame, Joints[K], J))
+		FVector G;
+		if (V->PosedJoint(K, G))
 		{
-			const FVector G = NM::DrawnToGame(J.GetLocation());
 			MinY = FMath::Min(MinY, float(G.Z));
 			if (K == 1) Pelvis = FVector2D(G);
 			if (K == 5) Head = FVector2D(G);
@@ -2808,30 +2807,27 @@ void ANMPropManager::StepProps()
 	for (ANMObject* O : Objects)
 	{
 		NM::FRingScope ObjectScope(O->GetRing());
-		if (O->IsLive() && !O->GetHolder() && Ladder && O != Ladder && !Ladder->GetHolder() && (Ladder->GetFlags() & (0x0104 | ANMObject::FlagTopple)) == 0x0104)
-		{
-			// a thrown object hits the upright ladder: the sound with no wrestler
-			const FVector OP = O->GetObjectLocation(), LP = Ladder->GetObjectLocation();
-			if (FVector2D::Distance(FVector2D(OP), FVector2D(LP)) < 60.f && FMath::Abs(OP.Z - LP.Z) < 130.f)
-			{
-				Ladder->KnockLadder(9, FVector2D(O->Vel).GetSafeNormal());
-				O->PlaySound(nullptr, 1);
-				O->Vel.X *= 0.1f;
-				O->Vel.Y *= 0.1f;
-				O->Vel.Z = float(FMath::RandRange(0, 6) + 10);
-				O->Deflect();
-			}
-		}
 		if (O->IsLive() && !O->GetHolder())
 		{
 			ANMWrestler* Thrower = O->GetOwnerWrestler();
 			const FVector2D From = Thrower ? Thrower->PelvisWorld() : FVector2D(O->GetObjectLocation());
+			bool bHitBody = false;
+			TArray<ANMWrestler*, TInlineAllocator<8>> Order;
+			if (Thrower && Thrower->GetOpponent() && Wrestlers.Contains(Thrower->GetOpponent()))
+			{
+				Order.Add(Thrower->GetOpponent());
+			}
 			for (ANMWrestler* W : Wrestlers)
 			{
-				if (W == Thrower || O->LastHit.Get() == W || W->GetRing() != O->GetRing() || !O->CircleHits(From, W))
+				Order.AddUnique(W);
+			}
+			for (ANMWrestler* W : Order)
+			{
+				if (!W || W == Thrower || O->LastHit.Get() == W || W->GetRing() != O->GetRing() || !W->IsThrownTarget() || !O->CircleHits(From, W))
 				{
 					continue;
 				}
+				bHitBody = true;
 				O->LastHit = W;
 				W->ReceiveThrownObject(O, O->GetObjectLocation().Z - W->BaseZ());
 				if (!IsValid(O) || O->GetHolder())
@@ -2842,10 +2838,28 @@ void ANMPropManager::StepProps()
 				{
 					O->PlaySound(W, 1);
 				}
+				break;
 			}
 			if (!IsValid(O) || O->GetHolder())
 			{
 				continue;
+			}
+			FVector2D Centre;
+			float Radius = 0.f, Low = 0.f;
+			if (!bHitBody && O->IsLive() && Ladder && O != Ladder && !Ladder->GetHolder() && (Ladder->GetFlags() & (0x0104 | ANMObject::FlagTopple)) == 0x0104
+				&& O->HitCircle(From, Centre, Radius, Low))
+			{
+				// the wrestlers first, then the upright ladder: the sound with no wrestler
+				const FVector LP = Ladder->GetObjectLocation();
+				if (FVector2D::Distance(Centre, FVector2D(LP)) <= Radius + 60.f && FMath::Abs(Low - LP.Z) <= 126.f)
+				{
+					Ladder->KnockLadder(9, FVector2D(O->Vel).GetSafeNormal());
+					O->PlaySound(nullptr, 1);
+					O->Vel.X *= 0.1f;
+					O->Vel.Y *= 0.1f;
+					O->Vel.Z = float(FMath::RandRange(0, 6) + 10);
+					O->Deflect();
+				}
 			}
 		}
 		O->StepObject(this);
@@ -3215,6 +3229,35 @@ bool ANMPropManager::InCrowdPool(int32 Type) const
 {
 	const FNMWeaponRow* R = WeaponTable ? WeaponTable->FindRow<FNMWeaponRow>(FName(*FString::Printf(TEXT("W_%02d"), Type)), TEXT("NMProps"), false) : nullptr;
 	return R ? (CrowdPoolMask() & (1 << int32(R->Pool))) != 0 : (CrowdPoolMask() & 1) != 0;
+}
+
+bool ANMPropManager::HasFreeObjectRow() const
+{
+	// func_801409B8
+	int32 Rows = 4, Used = 0;
+	for (int32 I = 0; I < 2; ++I)
+	{
+		const ANMRingSteps* S = GetSteps(I);
+		Rows += S && S->IsIntact() ? 0 : 1;
+	}
+	for (const ANMObject* O : Objects)
+	{
+		Used += IsValid(O) && O != Ladder ? 1 : 0;
+	}
+	return Used < Rows;
+}
+
+bool ANMPropManager::StepsInUse(int32 Index) const
+{
+	// func_800EDC84
+	for (const ANMWrestler* W : Wrestlers)
+	{
+		if (W && W->IsOnSteps(Index))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 ANMObject* ANMPropManager::SpawnObject(int32 Type, ANMWrestler* W)

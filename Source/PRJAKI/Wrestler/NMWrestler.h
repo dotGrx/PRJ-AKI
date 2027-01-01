@@ -54,6 +54,10 @@ public:
 	ANMPropManager* GetProps() const { return Props; }
 	/** A thrown object reached this wrestler (Height = above his base). */
 	void ReceiveThrownObject(ANMObject* O, float Height);
+	/** Walking up or down these ring steps. */
+	bool IsOnSteps(int32 Index) const;
+	/** The bodies a thrown weapon can hit: not busy, elevated or down; the apron guard always. */
+	bool IsThrownTarget() const { return !(F80 & 0xD) || (State == ENMState::Apron && ApronStep == 5); }
 	ENMLocation GetLocationArea() const { return Location; }
 	ENMLocation GetOpponentArea() const;
 	ANMObject* GetHeldObject() const { return HeldObject; }
@@ -108,6 +112,16 @@ public:
 	float PosedPelvisZ = 0.f, BeginBaseZ = 0.f;
 	float PelvisLocalHeight(const UAnimMontage* Seq, float TimeSeconds) const;
 	bool bPosedValid = false;
+	/** The pose shown when the last update ended: clip, frame, base and facing. Every hit test reads the joints from it, wherever the
+	 *  bodies have been moved since. */
+	UPROPERTY() TObjectPtr<UAnimMontage> PosedAnim;
+	int32 PosedFrame = 0;
+	FVector2D PosedGround = FVector2D::ZeroVector;
+	float PosedFacing = 0.f;
+	/** A bone of that pose in the drawn world. */
+	bool PosedBone(const TCHAR* Bone, FTransform& Out) const;
+	/** Joint G (1 pelvis .. 19) of that pose in game space. */
+	bool PosedJoint(int32 G, FVector& Out) const;
 	/** Match over: the winner celebrates (victory taunt 0xEB) once he is free. */
 	void StartVictory();
 	void StepLogic(const FNMPadFrame& Pad, float CameraYawDeg, int32 Update);
@@ -643,7 +657,7 @@ public:
 	static FTransform DrawnActorTransform(const FVector2D& Ground, float Z, float GameYaw);
 	int32 GetAnimFrameNM() const { return bAnimLoop ? AnimFrame : FMath::Min(AnimAge, AnimLengthFrames(CurAnim)); }
 private:
-	void StepHoldVictim(const FNMPadFrame& Pad);
+	void StepHoldVictim(const FNMPadFrame& Pad, float CameraYawDeg);
 	const FNMMoveRow* PickDiveRow() const;
 	bool TryClimb(const FNMPadFrame& Pad, float CameraYawDeg);
 	void StartClimb(int32 InCorner);
@@ -651,11 +665,19 @@ private:
 	void StepDive();
 	FVector DiveLimbPoint() const;
 	bool DiveHitsStanding() const;
-	bool RunAttackContact() const;
+	/** An empty-handed strike's reach: one of the record's joints over the victim's head or pelvis. */
+	bool StrikeContact() const;
+	void LogHitTest(int32 Mode, const TArray<int32>& G, float Gap, bool bHit) const;
+	/** The bodies a standing strike or a weapon swing can land on. */
+	bool IsStrikeCandidate(const ANMWrestler* B) const;
+	/** Guarding on the apron (R or L held there). */
+	bool IsApronGuard() const;
+	void StartApronGuard();
 	/** The striking joints of the record in use. */
 	TArray<int32> StrikeJoints() const;
 	bool StrikeJoint(int32 G, FVector& Out, float& Radius) const;
 	bool bRunCornerForce = false;
+	bool bRunApronForce = false;
 	ANMWrestler* RunGrappleReach() const;
 	bool DiveContact() const;
 	void StartDiveEscape(const FNMMoveRow& Dive);
@@ -666,6 +688,9 @@ private:
 	void ReceiveHit(ANMWrestler* Attacker, const FNMMoveRow& Strike);
 	/** Lying state 0x31 for a posture code 20..47: lying loop, down timer. */
 	void GoDown(int32 Posture);
+	/** Lying again after a hit, a roll or a drag while down: no new knock-down. */
+	void ReturnToLying(int32 Posture);
+	void PlayLyingLoop();
 	void StartGetUp(bool bFromLying);
 	/** Updates to stay down. */
 	int32 DownTime() const;
@@ -708,6 +733,13 @@ private:
 	void StartLegCatch(ANMWrestler* Kicker);
 	/** The timed-block / struggle-R counter dispatch by the striker's slot. */
 	bool TimedCounter(ANMWrestler* Attacker, const FNMMoveRow& Strike);
+	/** His back is to the attack. */
+	bool IsFacedAwayFrom(const ANMWrestler* From) const;
+	void StartSidestep(ANMWrestler* From);
+	/** A dazed man's counter to a strike from behind. */
+	bool TrySidestep(ANMWrestler* Attacker, const FNMMoveRow& Strike);
+	/** A dive met by a timed block or a daze counter: true when it misses. */
+	bool CounterDive(ANMWrestler* Diver);
 	/** Pair 0x66 / 0x67: a timed block of an object swing. */
 	void StartWeaponBlock(ANMWrestler* Striker, bool bHoldSwing);
 	void StepWeaponBlock();
@@ -1036,6 +1068,34 @@ private:
 	/** The one-step face probe that refuses a run into a non-entry wall. */
 	bool RunStartAllowed() const;
 	int32 RunnerLyingContact() const;
+	bool IsBehindBody(const ANMWrestler* Other) const;
+	/** Every other present body, my target first. */
+	TArray<ANMWrestler*, TInlineAllocator<8>> OtherBodies() const;
+	/** The nearest body, standing or lying, that I touch in my own area. */
+	ANMWrestler* RunContact();
+	/** The run meets this body; true when that ends the run move. */
+	bool RunMeetsBody(ANMWrestler* Body);
+	/** A body or a standing ladder one run step ahead refuses the run. */
+	bool RunBlocked();
+	/** Every man on the apron within 66 of my pelvis is knocked off it. */
+	void KnockApronMen(int32 ReactFlags);
+	UAnimMontage* RunLoopAnim() const;
+	int32 TransitAnimId = 0x2F4D;
+	int32 RingExitAnim() const;
+	int32 ApronEntryAnim() const;
+	bool StepOverBody(const FNMPadFrame& Pad, float CameraYawDeg);
+	/** The rope the walk touches with the direction held into it, or -1. */
+	int32 RopeSideHeld(const FNMPadFrame& Pad, float CameraYawDeg) const;
+	bool TryCornerDive(const FNMPadFrame& Pad, float CameraYawDeg);
+	bool TryRopeMoonsault(const FNMPadFrame& Pad, float CameraYawDeg);
+	bool TryTableDive(const FNMPadFrame& Pad, float CameraYawDeg);
+	void StartRingDive(const FNMMoveRow& Dive, const FVector2D& Target, float Yaw, float InwardYaw);
+	void StepRingDive();
+	/** The flight of a dive that lands with his back to where he came from; a target angle past the limit is held at it. */
+	void StepDiveFlight(TOptional<float> InwardYaw, float MinDistance, bool bDownOnly);
+	bool bRingDive = false;
+	float RingDiveInward = 0.f;
+	bool bClimbTaunt = false;
 	int32 EntryKind = 0;
 	int32 EntryTurnLeft = 0;
 	float EntryHeading = 0.f;
@@ -1112,7 +1172,19 @@ private:
 	float YawToOpponent() const;
 	bool OpponentInReach(float Range, float HalfAngleDeg) const;
 	bool IsBehindOpponent() const;
-	bool CanBeGrabbed() const;
+	bool CanBeGrabbed(const ANMWrestler* By = nullptr) const;
+	/** A grab from the floor at a man in the ring or on a table goes for his legs, whatever the reach looks like. */
+	bool GrabsUnder() const;
+	/** Whether my reach touches my current target in this update. */
+	bool GrabTouches() const;
+	/** The failed lift that replaces a move which cannot lift a heavyweight; false when the move may be done to him. */
+	bool FailedLift(const FNMMoveRow& Picked, bool bBehind, FNMMoveRow& Out) const;
+	bool TryCornerTurn();
+	bool TryStepsDown(const FNMPadFrame& Pad, float CameraYawDeg);
+	bool bTransitSteps = false;
+	bool TryRollOver();
+	/** The runner my catch takes in this update. */
+	ANMWrestler* CatchReach() const;
 	void TurnToward(float TargetYaw, float MaxStep);
 	float WalkSpeed(bool bBackward) const;
 	/** Per-axis walk step for a stick direction. */
@@ -1129,6 +1201,11 @@ private:
 	float PushDivisor() const;
 	bool IsStrikeTarget() const;
 	float ShapeRadius(const FVector2D& Dir, FVector2D& OutCentre) const;
+	/** The length and direction of a lying body, measured once an update. */
+	void BodySpan(FVector2D& Centre, FVector2D& Axis, float& HalfLen) const;
+	mutable FVector2D SpanCentre = FVector2D::ZeroVector, SpanAxis = FVector2D(1.f, 0.f);
+	mutable float SpanHalf = 29.7f;
+	mutable int32 SpanUpdate = -1;
 	bool IsLyingShape() const;
 	/** World collision against the ring. */
 	int32 WorldCollide(float Div, uint32 JointMask, int32 AxisMask, ANMWrestler* DragPartner, bool bDragCutoff);
@@ -1702,6 +1779,7 @@ private:
 	int32 HunchTurnStep = 0, HunchTurnCount = 0, HunchTurnNM = 0, HunchTargetNM = 0;
 	void StepGroundVictim(const FNMPadFrame& Pad);
 	void StepRollOver();
+	float RollFacing = 0.f;
 	void StepRolledOver();
 	bool TryHunchTurn();
 	void StepHunchTurn();

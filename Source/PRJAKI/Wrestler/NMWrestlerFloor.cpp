@@ -165,8 +165,9 @@ bool ANMWrestler::TryReachUnder()
 	// func_80125F5C: the opponent's distance is not checked
 	bReachUnder = false;
 	FNMFace F;
-	if (Location != ENMLocation::Floor || !Opponent || Opponent->Location != ENMLocation::Ring
-		|| !ProbeSegment(YawVec(Facing) * 80.f, F) || !Cast<ANMRingSkirt>(F.Owner) || (F.Flags & NMFace::Post))
+	if (!GrabsUnder() || !ProbeSegment(YawVec(Facing) * 80.f, F)
+		|| (Opponent->Location == ENMLocation::Ring ? (!Cast<ANMRingSkirt>(F.Owner) || (F.Flags & NMFace::Post))
+			: !(Cast<ANMAnnounceTable>(F.Owner) || Cast<ANMRaisedArea>(F.Owner))))
 	{
 		return false;
 	}
@@ -184,7 +185,7 @@ bool ANMWrestler::TryReachUnder()
 bool ANMWrestler::ReachUnderConnects() const
 {
 	// func_80126384: no height test
-	if (!Opponent || Opponent->Location != ENMLocation::Ring)
+	if (!GrabsUnder())
 	{
 		return false;
 	}
@@ -348,6 +349,19 @@ void ANMWrestler::SetupFloorPair(EFloorPair Kind, const FNMFace& Face)
 			W->ClimbTurn = FMath::FindDeltaAngleDegrees(W->Facing, Yaw) / 6.f;
 		};
 		const FVector2D VP = V->PelvisWorld();
+		if (V->Location == ENMLocation::Table)
+		{
+			// func_801336D4: he stays where he reached from, facing the man above, who comes to 125 in front of him
+			const FVector2D P = PelvisWorld();
+			const float Yaw = VecYaw(VP - P);
+			SlideTo(this, P, Yaw);
+			SlideTo(V, P + YawVec(Yaw) * 125.f, bBehind ? Yaw : FRotator::NormalizeAxis(Yaw + 180.f));
+			V->FloorPairAxis = 0;
+			PlayAnim(NMAnim(bBehind ? 0x3312 : 0x3310), false, 3);
+			V->PlayAnim(V->NMAnim(bBehind ? 0x3313 : 0x3311), false, 3);
+			LastAction = bBehind ? TEXT("ankle trip on the table") : TEXT("pulled off the table");
+			break;
+		}
 		const int32 AS = ANMRopes::SideFacing(Ground);
 		const FVector2D NA = ANMRopes::Outward(AS), NV = NA;
 		// from this ring's own planes, so a bigger ring doesn't slide the victim into the ring before the trip
@@ -1442,6 +1456,13 @@ void ANMWrestler::StepWallCrash(const FNMPadFrame& Pad)
 		return;
 	}
 	const int32 P = CommitAnimEnd();
+	if (CrashStep == 2)
+	{
+		// func_8011241C case 4
+		DownTimer = IsSpecial() ? 0 : 180 - (FMath::TruncToInt(Spirit) / 2 + FMath::TruncToInt(Condition) / 4);
+		MashCount = 0;
+		MashCooldown = 2;
+	}
 	const int32 Rec = CrashStep == 2 ? 15 : CrashStep == 3 ? 16 : 10;
 	if (Props && O)
 	{
@@ -1630,7 +1651,23 @@ void ANMWrestler::StartRunEntry(int32 Kind, const FNMFace& Face, float Heading)
 
 bool ANMWrestler::TryStepOver(const FNMPadFrame& Pad, float CameraYawDeg)
 {
-	// func_8013E108
+	// func_8013E108: any body, not only the target
+	ANMWrestler* const Target = Opponent;
+	for (ANMWrestler* B : OtherBodies())
+	{
+		Opponent = B;
+		const bool bDone = StepOverBody(Pad, CameraYawDeg);
+		Opponent = Target;
+		if (bDone)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool ANMWrestler::StepOverBody(const FNMPadFrame& Pad, float CameraYawDeg)
+{
 	if (!Opponent || !SameArea() || !(Opponent->State == ENMState::Down || Opponent->IsLyingShape()))
 	{
 		return false;
@@ -1757,7 +1794,7 @@ int32 ANMWrestler::RunnerLyingContact() const
 		return 3;
 	}
 	if (!bWhipped && bCDownHeld && Location != ENMLocation::Apron
-		&& FMath::Abs(FMath::FindDeltaAngleDegrees(Facing, VecYaw(Opponent->PelvisWorld() - Me))) < 60.f)
+		&& FMath::Abs(FMath::FindDeltaAngleDegrees(State == ENMState::Run && RunStep == 1 ? RunTarget : Facing, VecYaw(Opponent->PelvisWorld() - Me))) < 60.f)
 	{
 		return 2;
 	}

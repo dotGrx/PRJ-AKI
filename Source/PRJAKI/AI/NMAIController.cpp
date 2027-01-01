@@ -457,7 +457,7 @@ FNMAIW FNMAISense::Read(const ANMWrestler* W, const ANMWrestler* Viewer, bool bF
 	case S::OverTop: R.State = 0x70; break;
 	case S::RingTransit: R.State = W->bTransitIn ? 0x6F : 0x6E; break;
 	// NM's apron settle (0x30) keeps the record's situation: a man just landed there over the top stays the 0x29 the others strike at.
-	case S::Apron: R.State = W->ApronBusy > 0 ? 0x30 : (W->ApronStep >= 2 ? 1 : 0x32); break;
+	case S::Apron: R.State = W->IsApronGuard() ? 9 : W->ApronBusy > 0 ? 0x30 : (W->ApronStep >= 2 ? 1 : 0x32); break;
 	case S::ObjectAction: R.State = W->ObjAction == EObjAction::TableUp ? 0x6F : W->ObjAction == EObjAction::TableDown ? 0x6E : W->ObjAction == EObjAction::Crowd ? 0x8A
 		: (W->ObjAction == EObjAction::PickUp ? 0x8C : W->ObjAction == EObjAction::StandLadder ? 0x8D : 0x8B); break;
 	case S::Ladder: R.State = W->LadderState; R.Step = W->LadderStep; break;

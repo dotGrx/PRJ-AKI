@@ -1180,7 +1180,7 @@ void ANMWrestler::StepCageFall()
 void ANMWrestler::StepCageKick()
 {
 	if (!bHitDone && Opponent && Notes.In(ENMWindow::Active) && Opponent->Location == ENMLocation::Ring && Opponent->IsStrikeTarget()
-		&& RunAttackContact())
+		&& StrikeContact())
 	{
 		bHitDone = true;
 		Opponent->ReceiveHit(this, CurMove);
@@ -1327,7 +1327,7 @@ void ANMWrestler::StepCageShake(const FNMPadFrame& Pad)
 
 void ANMWrestler::StepCageLegGrab()
 {
-	if (CageStep == 1 && Opponent && Opponent->IsOnCage() && Notes.In(ENMWindow::Active) && RunAttackContact())
+	if (CageStep == 1 && Opponent && Opponent->IsOnCage() && Notes.In(ENMWindow::Active) && StrikeContact())
 	{
 		CageStep = 2;
 		CageF7 |= 2;

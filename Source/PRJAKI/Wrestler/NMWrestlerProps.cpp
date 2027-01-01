@@ -215,6 +215,11 @@ void ANMWrestler::TakeObject(ANMObject* O)
 	}
 }
 
+bool ANMWrestler::IsOnSteps(int32 Index) const
+{
+	return ObjStepsIndex == Index && ((State == ENMState::ObjectAction && ObjAction == EObjAction::StepsUp) || (State == ENMState::RingTransit && bTransitSteps));
+}
+
 bool ANMWrestler::TryPropActions(const FNMPadFrame& Pad, float CameraYawDeg)
 {
 	if (!Props)
@@ -280,6 +285,10 @@ bool ANMWrestler::TryPropActions(const FNMPadFrame& Pad, float CameraYawDeg)
 		{
 			if (const ANMRingSteps* S = Cast<ANMRingSteps>(F->Owner))
 			{
+				if (Props->StepsInUse(S->GetIndex()))
+				{
+					return false;
+				}
 				ObjFace = *F;
 				ObjStepsIndex = S->GetIndex();
 				StartObjectAction(EObjAction::StepsUp);
@@ -339,6 +348,8 @@ bool ANMWrestler::TryHeldActions(const FNMPadFrame& Pad)
 				return true;
 			}
 		}
+		// func_8013EE00: nothing to throw or pick up, so it is for the opponent
+		return TryRollOver() || TryHunchTurn() || TryCornerTurn();
 	}
 	return false;
 }
@@ -355,6 +366,10 @@ void ANMWrestler::StartObjectAction(EObjAction Action)
 	{
 	case EObjAction::Crowd:
 	{
+		if (HeldObject && HeldObject->IsLadder())
+		{
+			ReleaseHeld(0);   // the ladder is left on the floor, every other weapon goes to the crowd
+		}
 		const FVector2D Pelvis = PelvisWorld();
 		PrevGround += Pelvis - Ground;
 		Ground = Pelvis;
@@ -501,7 +516,7 @@ void ANMWrestler::StepObjectAction(const FNMPadFrame& Pad)
 					const int32 Given = Props->OwnObjectFor(this);
 					const bool bOwnObject = Given >= 0 || (Row.FavouriteObject != 0 && Props->InCrowdPool(Row.FavouriteObject - 1) && FMath::RandRange(0, 999) <= 800);
 					const int32 Type = Given >= 0 ? Given : bOwnObject ? Row.FavouriteObject - 1 : Props->PickCrowdType();
-					if (Type >= 0)
+					if (Type >= 0 && Props->HasFreeObjectRow())
 					{
 						TakeObject(Props->SpawnObject(Type, this));
 					}
@@ -532,7 +547,7 @@ void ANMWrestler::StepObjectAction(const FNMPadFrame& Pad)
 				if (ObjAction == EObjAction::PickSteps && Props)
 				{
 					ANMRingSteps* S = Props->GetSteps(ObjStepsIndex);
-					if (S && S->IsIntact())
+					if (S && S->IsIntact() && !Props->StepsInUse(ObjStepsIndex))
 					{
 						S->Remove();
 						Props->RebuildFaces();
@@ -819,8 +834,8 @@ bool ANMWrestler::WeaponSwingHits() const
 	// No facing or angle test. The circle and target joints come from the logic poses: the rendered meshes lag up to two updates,
 	// which made the reach depend on the frame rate.
 	return Opponent && HeldObject && Opponent->IsStrikeTarget() && Opponent->State != ENMState::Turnbuckle
-		&& FVector2D::Distance(PelvisWorld(), Opponent->PelvisWorld()) <= 460.f
-		&& HeldObject->CircleHits(PelvisWorld(), Opponent);
+		&& FVector2D::Distance(PosedPelvis, Opponent->PosedPelvis) <= 460.f
+		&& HeldObject->CircleHits(PosedPelvis, Opponent);
 }
 
 bool ANMWrestler::WeaponSweepHits(const FNMWeaponHitNote& Note)
@@ -938,7 +953,15 @@ void ANMWrestler::ReceiveThrownObject(ANMObject* O, float Height)
 	const FVector2D FromThrower = PelvisWorld() - Thrower->PelvisWorld();
 	const float AttackYaw = FRotator::NormalizeAxis(Thrower->Facing + 0.5f * FMath::FindDeltaAngleDegrees(Thrower->Facing, FMath::RadiansToDegrees(FMath::Atan2(FromThrower.Y, FromThrower.X))));
 	const bool bFromBehind = FMath::Abs(FMath::FindDeltaAngleDegrees(Facing, AttackYaw)) < 90.f;
-	if (State == ENMState::Block && BlockStep == 1 && BlockTimer < 3 && !bFromBehind)
+	const bool bStance = State == ENMState::Block && BlockStep == 1 && BlockTimer < 3;
+	// A man in a daze who counters in time catches it too, or from behind steps aside.
+	const bool bCounter = !bStance && StruggleCounter(2);
+	if (bCounter && bFromBehind)
+	{
+		StartSidestep(Thrower);
+		return;
+	}
+	if ((bStance || bCounter) && !bFromBehind)
 	{
 		ObjCatchAnim = HeightClass == 0 ? 0x30AA : HeightClass == 2 ? 0x30AB : 0x30AC;
 		if (HeightClass != 3)

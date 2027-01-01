@@ -41,7 +41,7 @@ namespace
 	{
 		float RopeHitOffsets[6] = {}, RopeReboundOffsets[16] = {};
 		int32 Limit[6] = {};
-		int32 HunchStrong[4] = {}, HunchWeak[4][2] = {}, MidStrong[4] = {}, MidWeak[4] = {}, DazedStrong[4] = {}, DazedWeak[4] = {};
+		int32 HunchStrong[4] = {}, HunchWeak[4][2] = {}, MidStrong[4] = {}, MidWeak[4] = {}, DazedStrong[4] = {}, DazedWeak[4] = {}, ApronKick[4] = {};
 		int32 Flinch[7] = {}, HeightClass[7] = {}, DazeOf[5] = {}, DownOf[5] = {}, Daze[3] = {}, Down[3] = {};
 		float OldR[20] = {}, SubmissionDelta[3][3] = {}, BloodySpirit[3] = {};
 		int32 Pick[4] = {}, Flat[4][5] = {}, Seated[4][3] = {};
@@ -66,6 +66,7 @@ namespace
 			Ints(D.RunningStrongChance, T.MidStrong, 4);
 			Ints(D.RunningWeakChance, T.MidWeak, 4);
 			Ints(D.DazedStrongChance, T.DazedStrong, 4);
+			Ints(D.ApronKickChance, T.ApronKick, 4);
 			Ints(D.DazedWeakChance, T.DazedWeak, 4);
 			Clips(D.FlinchByHitHeight, T.Flinch, 7, 0);
 			Ints(D.HeightClassOfHitHeight, T.HeightClass, 7);
@@ -1021,7 +1022,8 @@ void ANMWrestler::SetState(ENMState NewState, ENMSet How)
 	if (NewState != ENMState::Dive || Old != ENMState::Dive)
 	{
 		// the dive sub-modes live only inside the dive state that set them
-		bApronRunDive = bSpringboard = bRopeOutside = bRopeOutsideDive = bApronDiveIn = false;
+		bApronRunDive = bSpringboard = bRopeOutside = bRopeOutsideDive = bApronDiveIn = bRingDive = false;
+		bTransitSteps = false;
 	}
 	if (!(NewState == ENMState::Lockup || NewState == ENMState::GrappleHold || NewState == ENMState::GrappleDecode
 		|| NewState == ENMState::GrappleBreak || NewState == ENMState::Grappled || NewState == ENMState::MoveAttacker
@@ -1066,7 +1068,7 @@ void ANMWrestler::SetState(ENMState NewState, ENMSet How)
 	}
 	if (NewState != ENMState::Lockup && NewState != ENMState::GrappleHold && NewState != ENMState::GrappleDecode)
 	{
-		bRunCornerForce = false;
+		bRunCornerForce = bRunApronForce = false;
 	}
 	if (NewState != ENMState::Evade)
 	{
@@ -1205,9 +1207,31 @@ bool ANMWrestler::OpponentInReach(float Range, float HalfAngleDeg) const
 
 bool ANMWrestler::IsBehindOpponent() const
 {
+	return IsBehindBody(Opponent);
+}
+
+bool ANMWrestler::IsBehindBody(const ANMWrestler* Other) const
+{
 	// On his committed facing (NM adds an anim's facing change at its end).
-	const float D = FMath::FindDeltaAngleDegrees(Opponent->Facing + Opponent->PendingTurn, DirYaw(PelvisWorld() - Opponent->PelvisWorld()));
+	const float D = FMath::FindDeltaAngleDegrees(Other->Facing + Other->PendingTurn, DirYaw(PelvisWorld() - Other->PelvisWorld()));
 	return FMath::Abs(D) > 90.f;
+}
+
+TArray<ANMWrestler*, TInlineAllocator<8>> ANMWrestler::OtherBodies() const
+{
+	TArray<ANMWrestler*, TInlineAllocator<8>> List;
+	if (Opponent)
+	{
+		List.Add(Opponent);
+	}
+	for (ANMWrestler* B : Bodies)
+	{
+		if (B && B != this && B->bInMatch && !B->IsHidden())
+		{
+			List.AddUnique(B);
+		}
+	}
+	return List;
 }
 
 void ANMWrestler::BeginUpdate()
@@ -1239,6 +1263,10 @@ void ANMWrestler::BeginUpdate()
 	}
 	BeginGround = Ground;
 	bPosedValid = CurAnim != nullptr;
+	PosedAnim = CurAnim;
+	PosedFrame = ShownFrame;
+	PosedGround = Ground;
+	PosedFacing = Facing;
 }
 
 void ANMWrestler::RecordStruggle(const FNMPadFrame& Pad)
@@ -1482,7 +1510,7 @@ bool ANMWrestler::StepPairSlide()
 	return CatchSlideLeft <= 0;
 }
 
-bool ANMWrestler::CanBeGrabbed() const
+bool ANMWrestler::CanBeGrabbed(const ANMWrestler* By) const
 {
 	if (IsRefKneeling())
 	{
@@ -1497,21 +1525,38 @@ bool ANMWrestler::CanBeGrabbed() const
 	{
 		return false;
 	}
-	return IsFreeState(State) || State == ENMState::Strike || State == ENMState::HitReact || State == ENMState::Dazed || State == ENMState::Taunt
-		|| State == ENMState::GrappleStart || State == ENMState::GrappleAttempt || State == ENMState::CornerDazed
-		// NM has no state list: a runner and the bump are candidates when not busy.
-		|| State == ENMState::Run || State == ENMState::Ropes || State == ENMState::Bump
+	// func_801269DC has no list of states: the busy flag and the clip's protected window decide. Below are the men the port keeps in a pair
+	// or on a prop without that flag, and the original's own exceptions.
+	switch (State)
+	{
+	case ENMState::Lockup: case ENMState::GrappleHold: case ENMState::GrappleDecode: case ENMState::GrappleBreak: case ENMState::ChangePosition:
+	case ENMState::Grappled: case ENMState::MoveAttacker: case ENMState::MoveVictim: case ENMState::HoldAttacker: case ENMState::HoldVictim:
+	case ENMState::Whip: case ENMState::Whipped: case ENMState::GroundGrapple: case ENMState::GroundVictim: case ENMState::LegCaught:
+	case ENMState::FloorPair: case ENMState::CornerPull: case ENMState::CornerPulled: case ENMState::PinApproach: case ENMState::PinCovered:
+	case ENMState::RollOver: case ENMState::RolledOver: case ENMState::HunchTurn: case ENMState::HunchTurned: case ENMState::KnockedOut:
+	case ENMState::Bleeding: case ENMState::PostRam: case ENMState::PostRammed: case ENMState::BackDrag: case ENMState::BackDragged:
+	case ENMState::BackCarry: case ENMState::BackCarried: case ENMState::ShootTakedown: case ENMState::ShootTakedownVictim:
+	case ENMState::MountApproach: case ENMState::MountApproached: case ENMState::Mount: case ENMState::Mounted: case ENMState::ComboAttacker:
+	case ENMState::ComboVictim: case ENMState::Ladder: case ENMState::GuestRef: case ENMState::LeaveRing: case ENMState::LostRoll:
+	case ENMState::LostWalk: case ENMState::DoubleTeamLead: case ENMState::DoubleTeamJoin: case ENMState::DoubleTeamVictim: case ENMState::TagIn:
+	case ENMState::TagOut: case ENMState::Cage: case ENMState::Backstage:
+		return false;
+	case ENMState::Down:
 		// the crawl to the knees: busy to frame 82, then grabbable on his knees
-		|| (State == ENMState::Down && DownStep == 6)
-		// Hanging in the Tree of Woe (never busy): the grab pulls him down.
-		|| State == ENMState::TreeOfWoe
-		|| (State == ENMState::CounterStance && StanceTimer <= 4)
-		|| (State == ENMState::RopeStagger && RopeStep == 1)
-		|| (State == ENMState::Apron && ApronBusy == 0 && ApronStep <= 2)
-		|| (State == ENMState::Hunched && !bHunchBusy)
-		|| IsOnWall()
+		return DownStep == 6;
+	case ENMState::CounterStance:
+		// The stance's own answer is only for a man in front of him in his own area; from behind he is taken at any time.
+		if (By && By->IsBehindBody(this))
+		{
+			return true;
+		}
+		return StanceTimer <= 4 && (!By || (By->Location == ENMLocation::Ring) == (Location == ENMLocation::Ring));
+	case ENMState::Turnbuckle: case ENMState::Dive:
 		// On top, the top taunt, the first frames of the climb-down, a dive before its busy frame. The climb itself cannot be grabbed.
-		|| ((State == ENMState::Turnbuckle || State == ENMState::Dive) && IsTopGrabTarget() && !(F80 & 3));
+		return IsTopGrabTarget();
+	default:
+		return true;
+	}
 }
 
 bool ANMWrestler::IsTopGrabTarget() const
@@ -1597,6 +1642,10 @@ void ANMWrestler::HandlerPreamble(bool bFirstOfCall)
 	if (const float Div = PushDivisor())
 	{
 		BodyPush(Div);
+		if (State == ENMState::Apron)
+		{
+			ApronCollide();
+		}
 	}
 }
 
@@ -1881,7 +1930,7 @@ void ANMWrestler::StepLogic(const FNMPadFrame& Pad, float CameraYawDeg, int32 Up
 		case ENMState::Run:           StepRun(Pad, CameraYawDeg); break;
 		case ENMState::Ropes:         StepRopes(); break;
 		case ENMState::HoldAttacker:  StepHoldAttacker(Pad); break;
-		case ENMState::HoldVictim:    StepHoldVictim(Pad); break;
+		case ENMState::HoldVictim:    StepHoldVictim(Pad, CameraYawDeg); break;
 		case ENMState::Turnbuckle:    StepTurnbuckle(Pad); break;
 		case ENMState::Dive:          StepDive(); break;
 		case ENMState::Taunt:         StepTaunt(Pad, CameraYawDeg); break;
@@ -1909,11 +1958,9 @@ void ANMWrestler::StepLogic(const FNMPadFrame& Pad, float CameraYawDeg, int32 Up
 			{
 				bDownReact = false;
 				const int32 P = CommitAnimEnd();
-				const int32 Keep = DownCount;
 				const int32 Held = DownTimer;
 				const int32 Timer = DownTimer - 15;
-				GoDown(P >= 20 && P <= 47 ? P : DownPosture);
-				DownCount = Keep;
+				ReturnToLying(P);
 				// A knock-out or bleeding while down, unless he stayed up.
 				if (!bStayedUp && Opponent && TryKnockOut(Opponent, Opponent->CurMove, 1))
 				{
@@ -2025,11 +2072,19 @@ void ANMWrestler::StepFree(const FNMPadFrame& InPad, float CameraYawDeg)
 	{
 		return;
 	}
+	if (bInRing && Pad.WasPressed(ENMButton::A) && TryCornerDive(Pad, CameraYawDeg))
+	{
+		return;
+	}
 	if (bInRing && AnalogDeflected(Pad) && TryCornerTaunt(Pad, CameraYawDeg))
 	{
 		return;
 	}
-	if (bInRing && TryRopeOutside(Pad, CameraYawDeg))
+	if (bInRing && (TryRopeOutside(Pad, CameraYawDeg) || TryRopeMoonsault(Pad, CameraYawDeg)))
+	{
+		return;
+	}
+	if (Location == ENMLocation::Table && TryTableDive(Pad, CameraYawDeg))
 	{
 		return;
 	}
@@ -2182,6 +2237,17 @@ bool ANMWrestler::TryIdleActions(const FNMPadFrame& Pad, float CameraYawDeg, boo
 		}
 		if (!(Opponent && Opponent->State == ENMState::Hunched && SameArea() && DistanceToOpponent() < 85.f) && TryPin())
 		{
+			return true;
+		}
+		if (TryCornerTurn())
+		{
+			return true;
+		}
+		if (Opponent && Opponent->State == ENMState::TreeOfWoe && Opponent->CornerStep == 0 && Location == ENMLocation::Ring
+			&& Opponent->Location == ENMLocation::Ring && FVector2D::Distance(PelvisWorld(), Opponent->PelvisWorld()) < 120.f)
+		{
+			ReleaseHeld(0);
+			StartCornerPull(true);
 			return true;
 		}
 		if (Location == ENMLocation::Ring || Location == ENMLocation::Floor)
@@ -2467,6 +2533,36 @@ bool ANMWrestler::PickRunTarget(const FNMPadFrame& Pad, float CameraYawDeg)
 	return RunStartAllowed();
 }
 
+bool ANMWrestler::RunBlocked()
+{
+	// func_8010FF78: refused for every kind of run
+	const FVector2D V = YawDir(RunTarget) * RunSpeed();
+	Ground += V;
+	const bool bBlocked = RunContact() != nullptr || LadderBodyTouched() != nullptr;
+	Ground -= V;
+	return bBlocked;
+}
+
+ANMWrestler* ANMWrestler::RunContact()
+{
+	ANMWrestler* const Target = Opponent;
+	ANMWrestler* Best = nullptr;
+	float BestD = TNumericLimits<float>::Max();
+	for (ANMWrestler* B : OtherBodies())
+	{
+		Opponent = B;
+		const bool bLying = B->State == ENMState::Down || B->IsLyingShape();
+		const float D = FVector2D::Distance(PelvisWorld(), B->PelvisWorld());
+		if (D < BestD && (bLying ? RunnerLyingContact() != 0 : Touches(B)))
+		{
+			BestD = D;
+			Best = B;
+		}
+	}
+	Opponent = Target;
+	return Best;
+}
+
 bool ANMWrestler::RunStartAllowed() const
 {
 	// A face one step ahead refuses the run, unless it is an entry face met near head-on, which starts the running entry.
@@ -2488,6 +2584,12 @@ void ANMWrestler::AnchorBody()
 	}
 }
 
+UAnimMontage* ANMWrestler::RunLoopAnim() const
+{
+	UAnimMontage* Whip = bWhipped && !HeldObject && Row.Stance == ENMStance::Women ? const_cast<ANMWrestler*>(this)->NMAnim(0x2E3F) : nullptr;
+	return Whip ? Whip : BaseAnim("Run");
+}
+
 void ANMWrestler::StartRunStop()
 {
 	if (State != ENMState::Run)
@@ -2496,42 +2598,134 @@ void ANMWrestler::StartRunStop()
 	}
 	RunStep = 3;
 	RunVel = FVector2D::ZeroVector;
-	PlayAnim(BaseAnim("RunStop") ? BaseAnim("RunStop") : BaseAnim("Idle"), false, 1);
+	UAnimMontage* Stop = BaseAnim("RunStop");
+	if (Stop && Stop->GetFName() == FName(TEXT("A_2E46")) && Row.WeightClass == ENMWeightClass::Light && NMAnim(0x2E45))
+	{
+		Stop = NMAnim(0x2E45);
+	}
+	PlayAnim(Stop ? Stop : BaseAnim("Idle"), false, 1);
 	LastAction = TEXT("run stop");
+}
+
+bool ANMWrestler::RunMeetsBody(ANMWrestler* Body)
+{
+	if (Body->State == ENMState::Down || Body->IsLyingShape())
+	{
+		// A lying body stops the runner, or with C-down held he hurdles it; never a pass-through.
+		switch (RunnerLyingContact())
+		{
+		case 1:
+			StartRunStop();
+			return true;
+		case 2:
+			if (UAnimMontage* Hop = NMAnim(0x2ECC))
+			{
+				if (State != ENMState::Run)
+				{
+					SetState(ENMState::Run);
+				}
+				else if (RunStep == 1)
+				{
+					Facing = RunTarget;
+				}
+				ReleaseHeld(0);
+				bHoppedOpponent = true;
+				Body->DownTimer += 17;
+				PlayAnim(Hop, false, 3);
+				RunStep = 4;
+				LastAction = TEXT("hop over");
+				return true;
+			}
+			StartRunStop();
+			return true;
+		default:
+			return false;
+		}
+	}
+	bHoppedOpponent = false;
+	if (RunIntoLadder())
+	{
+		return true;   // whipped into the man on the ladder
+	}
+	const ENMState O = Body->State;
+	const bool bMeBehindHim = IsBehindOpponent();
+	const bool bHeBehindMe = Body->IsBehindBody(this);
+	if (O == ENMState::Evade && (Body->bEvadeActive || bRanUnder))
+	{
+	}
+	else if (Body->IsRunFlag())
+	{
+		ReleaseHeld(0);
+		Body->ReleaseHeld(0);
+		Body->StartBump(bMeBehindHim);
+		StartBump(bHeBehindMe);
+		return true;
+	}
+	else if (O == ENMState::Block && Body->BlockStep != 4 && !bMeBehindHim)
+	{
+		// A blocker who does not have me behind him: the runner bumps, the blocker takes the block hit (no spirit).
+		Body->BlockStep = 3;
+		Body->bBlockHitSpirit = false;
+		Body->PlayAnim(Body->BaseAnim("BlockHit"), false, 1);
+		ReleaseHeld(0);
+		StartBump(bHeBehindMe);
+		return true;
+	}
+	else if (bWhipped && Location == ENMLocation::Ring && O == ENMState::CornerDazed && Body->CornerStep != 5 && Body->CornerStep != 6)
+	{
+		const bool bHisBack = bMeBehindHim;
+		Body->bHitFromBehind = bHisBack;
+		Body->HitOutcome = 0;
+		Body->bKnockedDown = false;
+		Body->bDownReact = false;
+		Body->bHitRunning = false;
+		Body->WalkDir = -1;
+		Body->SetState(ENMState::HitReact, ENMSet::Next);
+		Body->PlayAnim(Body->NMAnim(bHisBack ? 0x2F21 : 0x2F20), false, 3);
+		Body->LastAction = TEXT("hit by the runner in the corner");
+		StartBump(bHeBehindMe);
+		return true;
+	}
+	else if (bWhipped && O == ENMState::RopeStagger && Body->RopeStep == 1)
+	{
+		Body->StartOverTop(true, false, Body->RopeSide);
+		StartBump(bHeBehindMe);
+		return true;
+	}
+	else if (O == ENMState::Turnbuckle || O == ENMState::Dive)
+	{
+	}
+	else if (O != ENMState::Down && !Body->IsLyingShape())
+	{
+		StartRunStop();
+		return true;
+	}
+	return false;
 }
 
 bool ANMWrestler::RunMove(bool bCanRebound)
 {
 	Ground += RunVel;
 	Vel288 = RunVel;
-	// A lying opponent in contact stops the runner, or with C-down held the hurdle; never a pass-through.
-	switch (RunnerLyingContact())
+	// func_801112F0: the nearest body touched, whoever it is
+	ANMWrestler* const Contact = RunContact();
+	if (!Contact)
 	{
-	case 0:
 		bHoppedOpponent = false;
-		break;
-	case 1:
-		StartRunStop();
-		return true;
-	case 2:
-		if (UAnimMontage* Hop = NMAnim(0x2ECC))
+	}
+	else
+	{
+		ANMWrestler* const Target = Opponent;
+		Opponent = Contact;
+		const bool bEnded = RunMeetsBody(Contact);
+		if (Opponent == Contact)
 		{
-			if (State != ENMState::Run)
-			{
-				SetState(ENMState::Run);
-			}
-			ReleaseHeld(0);
-			bHoppedOpponent = true;
-			Opponent->DownTimer += 17;
-			PlayAnim(Hop, false, 3);
-			RunStep = 4;
-			LastAction = TEXT("hop over");
+			Opponent = Target;
+		}
+		if (bEnded)
+		{
 			return true;
 		}
-		StartRunStop();
-		return true;
-	default:
-		break;
 	}
 	if (RunIntoLadder())
 	{
@@ -2539,27 +2733,13 @@ bool ANMWrestler::RunMove(bool bCanRebound)
 	}
 	if (Location != ENMLocation::Ring)
 	{
-		if (Opponent && Opponent->State != ENMState::Down && !Opponent->IsLyingShape() && TouchesOpponent())
-		{
-			if (Opponent->IsRunFlag())
-			{
-				const bool bHeBehindMe = Opponent->IsBehindOpponent(), bMeBehindHim = IsBehindOpponent();
-				ReleaseHeld(0);
-				Opponent->ReleaseHeld(0);
-				Opponent->StartBump(bMeBehindHim);
-				StartBump(bHeBehindMe);
-				return true;
-			}
-			StartRunStop();
-			return true;
-		}
 		const FVector2D Before = Ground;
 		WorldCollide(1.f, 0x2u, 0, nullptr, false);
 		const FVector2D Push = Ground - Before;
 		// The wall reactions only in the run loop; the start anim only pushes.
 		if (bCanRebound && !Push.IsNearlyZero() && FVector2D::DotProduct(Push.GetSafeNormal(), RunVel.GetSafeNormal()) < -0.0349f)
 		{
-			if (Props && (PressedNow | HeldNow) & int32(ENMButton::CLeft))
+			if (!bWhipped && Props && (PressedNow | HeldNow) & int32(ENMButton::CLeft))
 			{
 				if (const FNMFace* F = Props->FindPushedFace(PelvisWorld(), RunVel, NMFace::Crowd))
 				{
@@ -2603,62 +2783,6 @@ bool ANMWrestler::RunMove(bool bCanRebound)
 			return true;
 		}
 		return false;
-	}
-	if (Opponent && TouchesOpponent())
-	{
-		const ENMState O = Opponent->State;
-		const bool bMeBehindHim = IsBehindOpponent();
-		const bool bHeBehindMe = Opponent->IsBehindOpponent();
-		if (O == ENMState::Evade && (Opponent->bEvadeActive || bRanUnder))
-		{
-		}
-		else if (Opponent->IsRunFlag())
-		{
-			ReleaseHeld(0);
-			Opponent->ReleaseHeld(0);
-			Opponent->StartBump(bMeBehindHim);
-			StartBump(bHeBehindMe);
-			return true;
-		}
-		else if (O == ENMState::Block && Opponent->BlockStep != 4 && !bMeBehindHim)
-		{
-			// A blocker who does not have me behind him: the runner bumps, the blocker takes the block hit (no spirit).
-			Opponent->BlockStep = 3;
-			Opponent->bBlockHitSpirit = false;
-			Opponent->PlayAnim(Opponent->BaseAnim("BlockHit"), false, 1);
-			ReleaseHeld(0);
-			StartBump(bHeBehindMe);
-			return true;
-		}
-		else if (bWhipped && O == ENMState::CornerDazed && Opponent->CornerStep != 5 && Opponent->CornerStep != 6)
-		{
-			const bool bHisBack = bMeBehindHim;
-			Opponent->bHitFromBehind = bHisBack;
-			Opponent->HitOutcome = 0;
-			Opponent->bKnockedDown = false;
-			Opponent->bDownReact = false;
-			Opponent->bHitRunning = false;
-			Opponent->WalkDir = -1;
-			Opponent->SetState(ENMState::HitReact, ENMSet::Next);
-			Opponent->PlayAnim(Opponent->NMAnim(bHisBack ? 0x2F21 : 0x2F20), false, 3);
-			Opponent->LastAction = TEXT("hit by the runner in the corner");
-			StartBump(bHeBehindMe);
-			return true;
-		}
-		else if (bWhipped && O == ENMState::RopeStagger && Opponent->RopeStep == 1)
-		{
-			Opponent->StartOverTop(true, false, Opponent->RopeSide);
-			StartBump(bHeBehindMe);
-			return true;
-		}
-		else if (O == ENMState::Turnbuckle || O == ENMState::Dive)
-		{
-		}
-		else if (O != ENMState::Down && !Opponent->IsLyingShape())
-		{
-			StartRunStop();
-			return true;
-		}
 	}
 	bool bTouchedTarget = false;
 	for (int32 S2 = 0; S2 < 4; ++S2)
@@ -2709,7 +2833,7 @@ bool ANMWrestler::RunMove(bool bCanRebound)
 		}
 	}
 	int32 ArrivedCorner = -1;
-	if (bWhipped || bRanUnder)
+	if (bCornerRun && (bWhipped || bRanUnder))
 	{
 		// The base is clamped where NM clamps the pelvis sphere, so the test reads the pelvis.
 		const FVector2D Pelvis = PelvisWorld();
@@ -2779,7 +2903,7 @@ void ANMWrestler::StepRun(const FNMPadFrame& Pad, float CameraYawDeg)
 	switch (RunStep)
 	{
 	case 0:
-		if (!PickRunTarget(Pad, CameraYawDeg))
+		if (!PickRunTarget(Pad, CameraYawDeg) || RunBlocked())
 		{
 			SetState(ENMState::Idle, ENMSet::Next);
 			WalkDir = -1;
@@ -2818,9 +2942,9 @@ void ANMWrestler::StepRun(const FNMPadFrame& Pad, float CameraYawDeg)
 		}
 		return;
 	case 2:
-		if (CurAnim != BaseAnim("Run"))
+		if (CurAnim != RunLoopAnim())
 		{
-			PlayAnim(BaseAnim("Run"), true, 1);
+			PlayAnim(RunLoopAnim(), true, 1);
 		}
 		if (!bWhipped && TagOutOfPlace(false))
 		{
@@ -2958,11 +3082,29 @@ void ANMWrestler::StepRun(const FNMPadFrame& Pad, float CameraYawDeg)
 	}
 	default:
 		WorldCollide(1.f, 0x2u, 0, nullptr, false);
+		if (RunStep == 3 && TryRunGroundStrike(Pad))
+		{
+			return;
+		}
 		if (AnimAtLastFrame())
 		{
 			ApplyPosture(CommitAnimEnd(), false);
 		}
 		return;
+	}
+}
+
+void ANMWrestler::KnockApronMen(int32 ReactFlags)
+{
+	// func_801211F8
+	for (ANMWrestler* B : OtherBodies())
+	{
+		const bool bBusy = (B->F80 & 1) || B->State == ENMState::OverTop || B->State == ENMState::Turnbuckle || B->State == ENMState::Dive
+			|| (B->State == ENMState::Apron && (B->ApronBusy > 0 || B->ApronStep == 3));
+		if (B->Location == ENMLocation::Apron && !bBusy && FVector2D::Distance(PelvisWorld(), B->PelvisWorld()) <= 66.f)
+		{
+			B->StartApronKnockOff(ReactFlags);
+		}
 	}
 }
 
@@ -2986,12 +3128,6 @@ void ANMWrestler::StepRopes()
 		Facing = PrevFacing = SideYaw(RunSide, true);
 		PlayAnim(BaseAnim("RopeHit"), false, 1);
 		++RopeHits;
-		if (Opponent && ((Opponent->State == ENMState::Apron && Opponent->ApronBusy == 0 && Opponent->ApronStep != 3)
-				|| (Opponent->State == ENMState::Run && Opponent->RunStep >= 20 && Opponent->RunStep <= 23))
-			&& FVector2D::Distance(PelvisWorld(), Opponent->PelvisWorld()) <= 66.f)
-		{
-			Opponent->StartApronKnockOff(0x800);
-		}
 		bNoInputRun = false;
 		if (RingRopes)
 		{
@@ -3001,6 +3137,7 @@ void ANMWrestler::StepRopes()
 		RunStep = 1;
 		[[fallthrough]];
 	case 1:
+		KnockApronMen(0x800);
 		// Only the plain rope-hit anims take the offsets; the holding ones carry their own motion.
 		if (!HeldObject || CurAnim == NMAnim(0x2EB1))
 		{
@@ -3136,6 +3273,7 @@ void ANMWrestler::StepRopes()
 		}
 		return;
 	default:
+		KnockApronMen(0x800);
 		if (AnimFrame == 4 && RingRopes)
 		{
 			RingRopes->Impulse(6, RunSide, Along(), this);
@@ -3176,6 +3314,16 @@ void ANMWrestler::StartStrike(ENMGrapple Kind, ENMDir Dir)
 
 void ANMWrestler::StepStrike()
 {
+	if (bSlideDive && DiveRow.Slot == 0x10B)
+	{
+		// The ropes he plays against do not push him off.
+		if (AnimAtLastFrame())
+		{
+			bSlideDive = false;
+			ApplyPosture(CommitAnimEnd(), false);
+		}
+		return;
+	}
 	if (bSlideDive)
 	{
 		const bool bK1 = CurAnim == DiveRow.ReceiverMontage.Get();
@@ -3183,6 +3331,10 @@ void ANMWrestler::StepStrike()
 		{
 			PlayAnim(DiveRow.ReceiverMontage.Get(), false, 1);
 			return;
+		}
+		if (bK1)
+		{
+			KnockApronMen(0x400);
 		}
 		if (bK1 && !bHitDone && Notes.In(ENMWindow::Active))
 		{
@@ -3227,119 +3379,69 @@ void ANMWrestler::StepStrike()
 			Facing = FRotator::NormalizeAxis(Facing + FMath::Clamp(FMath::FindDeltaAngleDegrees(Facing, YawToOpponent()), -MaxStep, MaxStep));
 		}
 	}
-	// One hit for a strike, on the first candidate in reach, with the striker's target tried first. The target is a
-	// priority, not a filter: a punch at the opponent lands on the referee when only the referee is in reach.
-	const auto HitTest = [this]()
+	if (!bHitDone && Opponent && bGroundStrike)
 	{
-		if (!bHitDone && Opponent && bGroundStrike)
+		// Ground strikes have no limb or distance test, only the target filter: a drop triggered far from the body still lands. They only ever
+		// try the striker's own target.
+		if (Notes.In(ENMWindow::Active) && SameArea() && Opponent->IsGroundStrikeTarget())
 		{
-			int32 First = 0, Last = -1;
-			// Ground strikes have no limb or distance test, only the target filter: a drop triggered far from the body still lands.
-			if (Notes.In(ENMWindow::Active) && SameArea() && Opponent->IsGroundStrikeTarget())
+			bHitDone = true;
+			NMTally::CountHit(this, Opponent, (bWeaponSwing && WeaponSwingKind == 3) ? 2 : 0);
+			if (bWeaponSwing && HeldObject && (WeaponSwingKind == 3 || HeldObject->Wears()))
 			{
-				bHitDone = true;
-				NMTally::CountHit(this, Opponent, (bWeaponSwing && WeaponSwingKind == 3) ? 2 : 0);
-				if (bWeaponSwing && HeldObject && (WeaponSwingKind == 3 || HeldObject->Wears()))
+				WeaponSwingLanded(Opponent);
+				if (WeaponSwingKind == 3)
 				{
-					WeaponSwingLanded(Opponent);
-					if (WeaponSwingKind == 3)
-					{
-						OnWeaponFoul(Opponent);
-					}
+					OnWeaponFoul(Opponent);
 				}
-				Opponent->ReceiveGroundHit(this, AnimLengthFrames(CurAnim) - AnimFrame, CurMove);
 			}
-			(void)First; (void)Last;
+			Opponent->ReceiveGroundHit(this, AnimLengthFrames(CurAnim) - AnimFrame, CurMove);
 		}
-		else if (!bHitDone && Opponent && bWeaponSwing)
+	}
+	else if (!bHitDone && Opponent)
+	{
+		// func_8012069C: one hit, on the first candidate in reach. The candidates stand in slot order with the striker's target swapped to the
+		// front, so the target is a priority, not a filter.
+		const auto Lands = [this]()
 		{
+			if (!bWeaponSwing)
+			{
+				return Notes.In(ENMWindow::Active) && StrikeContact();
+			}
 			// A clip with a Def Jam Weapon Hit Check state uses Fight for NY's check (the weapon as a line, 60 checks a second); otherwise
-			// No Mercy's held object's hit circle inside the Active window. The target filter is No Mercy's for both.
+			// No Mercy's held object's hit circle inside the Active window.
 			FNMWeaponHitNote Sweep;
 			static const bool bForceNM = FParse::Param(FCommandLine::Get(), TEXT("NMWeaponCheckNM"));   // -NMWeaponCheckNM: No Mercy's check on every clip
-			const bool bTarget = Opponent->CanStrike(this, CurMove) && !Opponent->IsLyingShape() && !(Opponent->GetF80() & 1);
-			const bool bLanded = !bForceNM && NMNotifies::FindWeaponHit(CurAnim, Sweep) ? WeaponSweepHits(Sweep) && bTarget
-				: Notes.In(ENMWindow::Active) && bTarget && WeaponSwingHits();
-			if (bLanded)
+			return !bForceNM && NMNotifies::FindWeaponHit(CurAnim, Sweep) ? WeaponSweepHits(Sweep) : Notes.In(ENMWindow::Active) && WeaponSwingHits();
+		};
+		ANMWrestler* const Keep = Opponent;
+		TArray<ANMWrestler*, TInlineAllocator<NM::MaxBodies>> List;
+		for (ANMWrestler* B : Bodies)
+		{
+			if (IsStrikeCandidate(B))
+			{
+				List.Add(B);
+			}
+		}
+		if (Bodies.Num() == 0 && IsStrikeCandidate(Keep))
+		{
+			List.Add(Keep);   // a plain pair keeps no body list
+		}
+		if (const int32 T = List.Find(Keep); T > 0)
+		{
+			List.Swap(0, T);
+		}
+		for (ANMWrestler* B : List)
+		{
+			Opponent = B;
+			if (Lands())
 			{
 				bHitDone = true;
-				Opponent->ReceiveHit(this, CurMove);
-			}
-		}
-		else if (!bHitDone && Opponent && CurMove.Grapple == ENMGrapple::Running && CurMove.HitJoints.Num() > 0)
-		{
-			if (Notes.In(ENMWindow::Active) && Opponent->CanStrike(this, CurMove) && !(Opponent->F80 & 0xD) && RunAttackContact())
-			{
-				bHitDone = true;
-				Opponent->ReceiveHit(this, CurMove);
-			}
-		}
-		else if (!bHitDone && Opponent)
-		{
-			// The Active window notify, with the row's frames as a fallback. A table strike only reaches a target on the floor.
-			const bool bWindow = Notes.In(ENMWindow::Active) || (CurMove.HitFrame > 0 && AnimFrame >= CurMove.HitFrame
-				&& AnimFrame <= FMath::Max(CurMove.HitFrame, CurMove.HitFrameEnd));
-			// A target that fails the filter is no candidate; the blow goes on to the next body instead of being spent on him.
-			const bool bTarget = bTableStrike ? (Opponent->Location == ENMLocation::Floor && !(Opponent->GetF80() & 0xD))
-				: (Opponent->CanStrike(this, CurMove) && (!(Opponent->GetF80() & 0xD) || Opponent->IsWallStuck() || Opponent->IsOnLadder()));
-			if (bWindow && bTarget)
-			{
-				const FVector2D Me = Ground + LocalToWorld(PelvisGround(CurAnim, float(AnimFrame) / NM::FrameRate), Facing);
-				const FVector2D Him = Opponent->Ground + LocalToWorld(
-					Opponent->PelvisGround(Opponent->CurAnim, float(Opponent->AnimFrame) / NM::FrameRate), Opponent->Facing);
-				const float Dist = FVector2D::Distance(Me, Him);
-				bool bLimb = false;
-				FVector Target[2];
-				if (BoneWorld(Opponent->Mesh, { TEXT("pelvis") }, Target[0]) && BoneWorld(Opponent->Mesh, { TEXT("chest") }, Target[1]))
+				B->ReceiveHit(this, CurMove);
+				if (B != Keep)
 				{
-					for (const TCHAR* L : { TEXT("hand.L"), TEXT("hand.R"), TEXT("foot.L"), TEXT("foot.R"), TEXT("hand_L"), TEXT("hand_R"), TEXT("foot_L"), TEXT("foot_R") })
-					{
-						FVector J;
-						if (Mesh->GetBoneIndex(L) == INDEX_NONE || !BoneWorld(Mesh, { L }, J))
-						{
-							continue;
-						}
-						for (const FVector& T : Target)
-						{
-							bLimb |= FVector2D::Distance(FVector2D(J), FVector2D(T)) <= Config->BodyRadius + 10.f && FMath::Abs(J.Z - T.Z) <= 60.f;
-						}
-					}
+					UE_LOG(LogNMWrestler, Log, TEXT("%s: the strike lands on %s, not on its target %s"), *Row.DisplayName, *B->Row.DisplayName, *Keep->Row.DisplayName);
 				}
-				if (Opponent->IsOnLadder())
-				{
-					// A man on the ladder: the record's joints against his head / pelvis within his height span. A kick from the mat passes under a man
-					// near the top; a punch reaches the lower rungs.
-					if (Notes.In(ENMWindow::Active) && Opponent->CanStrike(this, CurMove) && Opponent->IsStrikeTarget() && !(Opponent->GetF80() & 0xD)
-						&& !Opponent->IsLadderToppling() && RunAttackContact())
-					{
-						bHitDone = true;
-						Opponent->ReceiveHit(this, CurMove);
-					}
-				}
-				else if ((Dist <= Config->StrikeReach || bLimb) && (Dist < 50.f || FMath::Abs(FMath::FindDeltaAngleDegrees(Facing, DirYaw(Him - Me))) <= 70.f))
-				{
-					bHitDone = true;
-					Opponent->ReceiveHit(this, CurMove);
-				}
-			}
-		}
-	};
-	HitTest();
-	// A ground strike only ever tries the striker's own target.
-	if (!bHitDone && Bodies.Num() > 2 && Opponent && State == ENMState::Strike && !bGroundStrike)
-	{
-		ANMWrestler* Keep = Opponent;
-		for (ANMWrestler* Body : Bodies)
-		{
-			if (!Body || Body == this || Body == Keep || !HitCandidate(1, Body))
-			{
-				continue;
-			}
-			Opponent = Body;
-			HitTest();
-			if (bHitDone)
-			{
-				UE_LOG(LogNMWrestler, Log, TEXT("%s: the strike lands on %s, not on its target %s"), *Row.DisplayName, *Body->Row.DisplayName, *Keep->Row.DisplayName);
 				break;
 			}
 		}
@@ -3448,87 +3550,80 @@ bool ANMWrestler::TryConnect() const
 	return DChest <= RChest + H || DPelvis <= 0.8f * RPelvis + H;
 }
 
+bool ANMWrestler::GrabsUnder() const
+{
+	return Location == ENMLocation::Floor && Opponent && (Opponent->Location == ENMLocation::Ring || Opponent->Location == ENMLocation::Table);
+}
+
+bool ANMWrestler::GrabTouches() const
+{
+	// func_80126384 for one body
+	if (!Opponent || Opponent->IsOnCage())
+	{
+		return false;
+	}
+	if (Opponent->IsOnLadder())
+	{
+		return Opponent->GetLadderLevel() < 4 && Opponent->GetLadderState() != 0xB5 && Opponent->GetLadderState() != 0xB3 && TryConnect();
+	}
+	if (GrabsUnder())
+	{
+		return ReachUnderConnects();
+	}
+	if (bApronGrab)
+	{
+		FVector H, F, T;
+		float Unused = 0.f;
+		return Opponent->Location == ENMLocation::Ring && Opponent->StrikeJoint(1, T, Unused)
+			&& ((StrikeJoint(17, H, Unused) && FVector2D::Distance(FVector2D(H), FVector2D(T)) <= 35.f)
+				|| (StrikeJoint(18, F, Unused) && FVector2D::Distance(FVector2D(F), FVector2D(T)) <= 35.f));
+	}
+	if (Location == ENMLocation::Ring ? Opponent->Location == ENMLocation::Floor
+		: Location == ENMLocation::Floor ? (Opponent->Location != ENMLocation::Floor && Opponent->Location != ENMLocation::Apron) : Opponent->Location != Location)
+	{
+		return false;
+	}
+	return TryConnect();
+}
+
 void ANMWrestler::RetargetGrab()
 {
 	if (Bodies.Num() <= 2 || !Opponent || !Notes.In(ENMWindow::Active))
 	{
 		return;
 	}
-	const auto Reaches = [this]()
-	{
-		if (bReachUnder)
-		{
-			return ReachUnderConnects() && !Opponent->IsTopGrabTarget();
-		}
-		if (!(Opponent->CanBeGrabbed() || (Opponent->State == ENMState::Grappled && !bApronGrab && !DoubleTeamOff())) || Opponent->IsOnLadder() || Opponent->IsOnCage())
-		{
-			return false;
-		}
-		if (bApronGrab)
-		{
-			FVector H, F, T;
-			return Opponent->Location == ENMLocation::Ring && BoneWorld(Opponent->Mesh, { TEXT("pelvis") }, T)
-				&& ((BoneWorld(Mesh, { TEXT("hand.R"), TEXT("hand_R") }, H) && FVector2D::Distance(FVector2D(H), FVector2D(T)) <= 35.f)
-					|| (BoneWorld(Mesh, { TEXT("fingers.R"), TEXT("fingers_R") }, F) && FVector2D::Distance(FVector2D(F), FVector2D(T)) <= 35.f));
-		}
-		return (Location == ENMLocation::Ring ? Opponent->Location != ENMLocation::Floor : Opponent->Location == Location) && TryConnect();
-	};
 	ANMWrestler* Keep = Opponent;
-	if (!bReachUnder && !bApronGrab)
+	// Every other present body, the partner left out, the target first: the first body the reach touches decides, and no other body is tried
+	// this update.
+	TArray<ANMWrestler*, TInlineAllocator<NM::MaxBodies>> List;
+	const ANMWrestler* Partner = PartnerBody();
+	for (ANMWrestler* B : Bodies)
 	{
-		// Every other present body, the partner left out, the target first: the first body the reach touches decides, and no other body
-		// is tried this update.
-		TArray<ANMWrestler*, TInlineAllocator<NM::MaxBodies>> List;
-		const ANMWrestler* Partner = PartnerBody();
-		for (ANMWrestler* B : Bodies)
-		{
-			if (!B || B == this || B == Partner || !B->bInMatch || B->IsHidden() || B->IsOnLadder() || B->IsOnCage())
-			{
-				continue;
-			}
-			const bool bHeld = B->State == ENMState::Grappled && !DoubleTeamOff();
-			if (((B->F80 & 3) && !bHeld) || (Location == ENMLocation::Ring && B->Location == ENMLocation::Floor))
-			{
-				continue;
-			}
-			List.Add(B);
-		}
-		if (const int32 T = List.Find(Keep); T > 0)
-		{
-			List.Swap(0, T);
-		}
-		for (ANMWrestler* B : List)
-		{
-			Opponent = B;
-			if ((Location == ENMLocation::Ring ? B->Location != ENMLocation::Floor : B->Location == Location) && TryConnect())
-			{
-				if (B != Keep)
-				{
-					UE_LOG(LogNMWrestler, Log, TEXT("%s: the grab finds %s, not its target %s (%s)"), *Row.DisplayName, *B->Row.DisplayName, *Keep->Row.DisplayName,
-						(B->CanBeGrabbed() || B->State == ENMState::Grappled) ? TEXT("taken") : TEXT("refused: no grab this update"));
-				}
-				return;
-			}
-		}
-		Opponent = Keep;
-		return;
-	}
-	if (Reaches())
-	{
-		return;
-	}
-	for (ANMWrestler* Body : Bodies)
-	{
-		// Present bodies only; one eliminated and leaving, booked or entering is busy.
-		if (!Body || Body == this || Body == Keep || Body == PartnerBody() || !Body->bInMatch || Body->IsHidden()
-			|| ((Body->F80 & 1) && !(Body->State == ENMState::Grappled && !bApronGrab && !bReachUnder && !DoubleTeamOff())))
+		if (!B || B == this || B == Partner || !B->bInMatch || B->IsHidden())
 		{
 			continue;
 		}
-		Opponent = Body;
-		if (Reaches())
+		const bool bHeld = B->State == ENMState::Grappled && !bApronGrab && !DoubleTeamOff();
+		if ((B->F80 & 3) && !bHeld && !B->IsOnLadder())
 		{
-			UE_LOG(LogNMWrestler, Log, TEXT("%s: the grab finds %s, not its target %s"), *Row.DisplayName, *Body->Row.DisplayName, *Keep->Row.DisplayName);
+			continue;
+		}
+		List.Add(B);
+	}
+	if (const int32 T = List.Find(Keep); T > 0)
+	{
+		List.Swap(0, T);
+	}
+	for (ANMWrestler* B : List)
+	{
+		Opponent = B;
+		if (GrabTouches())
+		{
+			if (B != Keep)
+			{
+				UE_LOG(LogNMWrestler, Log, TEXT("%s: the grab finds %s, not its target %s (%s)"), *Row.DisplayName, *B->Row.DisplayName, *Keep->Row.DisplayName,
+					(B->CanBeGrabbed(this) || B->State == ENMState::Grappled || B->IsOnLadder()) ? TEXT("taken") : TEXT("refused: no grab this update"));
+			}
 			return;
 		}
 	}
@@ -3604,7 +3699,9 @@ void ANMWrestler::StepGrappleAttempt()
 			{
 				Catch = bStrongGrapple ? 0x58 : 0x56;
 			}
-			if (Catch)
+			// A moveset without a catch makes the normal reach.
+			const FNMMoveRow* CatchRow = Catch ? FindMoveBySlot(Catch) : nullptr;
+			if (CatchRow && CatchRow->AttackerMontage.Get())
 			{
 				StartCatch(Catch);
 				return;
@@ -3639,15 +3736,6 @@ void ANMWrestler::StepGrappleAttempt()
 	{
 		TurnToward(YawToOpponent(), Config->AttemptTurnRate);
 	}
-	if (Opponent && Opponent->IsOnLadder())
-	{
-		// A climber is in reach only below the top two levels; he is pulled off the ladder.
-		if (Notes.In(ENMWindow::Active) && Opponent->GetLadderLevel() < 4 && Opponent->GetLadderState() != 0xB5 && Opponent->GetLadderState() != 0xB3 && TryConnect())
-		{
-			StartLadderPull();
-			return;
-		}
-	}
 	if (Opponent && Opponent->IsOnCage())
 	{
 		if (Notes.In(ENMWindow::Active) && TryCagePull())
@@ -3657,11 +3745,17 @@ void ANMWrestler::StepGrappleAttempt()
 	}
 	ANMWrestler* const ReachTarget = Opponent;
 	RetargetGrab();
+	if (Opponent && Opponent->IsOnLadder() && Notes.In(ENMWindow::Active) && GrabTouches())
+	{
+		// A climber is in reach only below the top two levels; he is pulled off the ladder.
+		StartLadderPull();
+		return;
+	}
 	// Ring -> ring / apron; apron -> ring only, within 35 of the target's pelvis.
 	bool bReach = false;
 	bool bUnderShove = false;
 	const bool bHeldTarget = Opponent && Opponent->State == ENMState::Grappled && !bApronGrab && !DoubleTeamOff();
-	if (bReachUnder && Notes.In(ENMWindow::Active) && Opponent)
+	if (GrabsUnder() && Notes.In(ENMWindow::Active))
 	{
 		// The reach under the bottom rope uses NM's own target filter, so a rope runner is a valid target. A man in a lock-up fails
 		// the area test: no connect.
@@ -3683,19 +3777,11 @@ void ANMWrestler::StepGrappleAttempt()
 			}
 		}
 	}
-	else if (Notes.In(ENMWindow::Active) && Opponent && (Opponent->CanBeGrabbed() || bHeldTarget))
+	else if (Notes.In(ENMWindow::Active) && Opponent && (Opponent->CanBeGrabbed(this) || bHeldTarget))
 	{
-		if (bApronGrab)
+		if (Location == ENMLocation::Floor && Opponent->Location == ENMLocation::Apron)
 		{
-			FVector H, F, T;
-			bReach = Opponent->Location == ENMLocation::Ring && BoneWorld(Opponent->Mesh, { TEXT("pelvis") }, T)
-				&& ((BoneWorld(Mesh, { TEXT("hand.R"), TEXT("hand_R") }, H) && FVector2D::Distance(FVector2D(H), FVector2D(T)) <= 35.f)
-					|| (BoneWorld(Mesh, { TEXT("fingers.R"), TEXT("fingers_R") }, F) && FVector2D::Distance(FVector2D(F), FVector2D(T)) <= 35.f));
-		}
-		else if (Location == ENMLocation::Floor && Opponent->Location == ENMLocation::Apron)
-		{
-			// A floor attacker's normal connect reaches an apron target, the move of slot 0x9A. NM plays an empty placeholder when that slot
-			// holds nothing; here the reach whiffs instead.
+			// A floor attacker's normal connect at a man on the apron is the shared move of slot 0x9A.
 			const FNMMoveRow* R9A = FindMoveBySlot(0x9A);
 			if (!bHeldTarget && R9A && R9A->AttackerMontage.Get() && R9A->ReceiverMontage.Get() && TryConnect())
 			{
@@ -3705,9 +3791,9 @@ void ANMWrestler::StepGrappleAttempt()
 				return;
 			}
 		}
-		else if (Location == ENMLocation::Ring ? Opponent->Location != ENMLocation::Floor : Opponent->Location == Location)
+		else
 		{
-			bReach = TryConnect();
+			bReach = GrabTouches();
 		}
 	}
 	// A reach that took nobody leaves the target as it was: it changes only when a pair starts.
@@ -3929,7 +4015,7 @@ void ANMWrestler::StepLockup()
 		bDirLatched = false;
 		HoldBranch = 0;
 		ChangePosCount = 0;
-		SetState(bRunCornerForce ? ENMState::GrappleDecode : ENMState::GrappleHold, ENMSet::Same);
+		SetState((bRunCornerForce || bRunApronForce) ? ENMState::GrappleDecode : ENMState::GrappleHold, ENMSet::Same);
 	}
 }
 
@@ -4083,8 +4169,9 @@ static FNMMoveRow NMReversalVariantRow(const FNMMoveRow* Record, const FNMMoveRo
 
 void ANMWrestler::StepGrappleDecode(const FNMPadFrame& Pad, float CameraYawDeg)
 {
-	const int32 Cmd = bRunCornerForce ? int32(ENMButton::A) : Buffered;
-	bRunCornerForce = false;
+	const bool bRunApron = bRunApronForce;
+	const int32 Cmd = (bRunCornerForce || bRunApron) ? int32(ENMButton::A) : Buffered;
+	bRunCornerForce = bRunApronForce = false;
 	const bool bAPress = (Cmd & int32(ENMButton::A)) != 0;
 	const bool bABPress = bAPress && (Cmd & int32(ENMButton::B));
 	// SPECIAL: the stick with a strong grapple plays my own special; A + B with SPECIAL ready steals the opponent's (never reversed).
@@ -4118,9 +4205,13 @@ void ANMWrestler::StepGrappleDecode(const FNMPadFrame& Pad, float CameraYawDeg)
 		LastAction = FString::Printf(TEXT("SPECIAL: %s%s"), *Special->MoveName, MoveOwner == TagPartner ? TEXT(" (his partner's)") : MoveOwner != this ? TEXT(" (stolen)") : TEXT(""));
 		return true;
 	};
+	if ((bApronGrapple || bApronAttack) && bStickSpecial && !bRunApron && TrySpecial(bApronGrapple ? 0x93 : 0x97))
+	{
+		return;
+	}
 	if ((bApronGrapple || bApronAttack) && (Cmd & (int32(ENMButton::A) | int32(ENMButton::B))))
 	{
-		const int32 S = bApronGrapple ? (bStrongGrapple ? 0x92 : 0x91) : (bStrongGrapple ? 0x96 : 0x95);
+		const int32 S = bRunApron ? 0x91 : bApronGrapple ? (bStrongGrapple ? 0x92 : 0x91) : (bStrongGrapple ? 0x96 : 0x95);
 		const FNMMoveRow* Picked = FindMoveBySlot(S);
 		if (Picked && (Picked->RecordFlags & 1) && Opponent->bReversalArmed)
 		{
@@ -4265,9 +4356,16 @@ void ANMWrestler::StepGrappleDecode(const FNMPadFrame& Pad, float CameraYawDeg)
 			: (bStrongBank ? ENMGrapple::Strong : ENMGrapple::Weak);
 		const ENMDir Dir = bBackGrapple ? (Pressed == ENMDir::None ? ENMDir::None : ENMDir::Any) : Pressed;
 		const FNMMoveRow* Picked = (IsShootFighter() && bBackGrapple && FindMoveBySlot(0x49)) ? FindMoveBySlot(0x49) : FindMove(Type, Button, Dir);
+		FNMMoveRow Failed;
+		const bool bFailedLift = Picked && FailedLift(*Picked, bBackGrapple, Failed);
+		if (bFailedLift)
+		{
+			Picked = &Failed;
+		}
 		if (bBackGrapple && Picked && Picked->bReversible && Opponent->bReversalArmed)
 		{
-			const FNMMoveRow* Esc = Opponent->FindMove(ENMGrapple::Escape, bStrongGrapple ? ENMButtonSlot::B : ENMButtonSlot::A, ENMDir::None);
+			const FNMMoveRow* Esc = Opponent->Row.WeightClass == ENMWeightClass::Heavy && Opponent->FindMoveBySlot(0xA2) ? Opponent->FindMoveBySlot(0xA2)
+				: Opponent->FindMove(ENMGrapple::Escape, bStrongGrapple ? ENMButtonSlot::B : ENMButtonSlot::A, ENMDir::None);
 			if (const FNMReversalVariant* Variant = Picked->PickReversalVariant())
 			{
 				StartImmediateCounter(Opponent, NMReversalVariantRow(Esc, *Picked, *Variant), TEXT("reversed!"));
@@ -4394,6 +4492,33 @@ int32 ANMWrestler::HoldTimerFor(const ANMWrestler* Victim) const
 		return 90;
 	}
 	return bStrongGrapple ? Config->HoldTimerStrong : Config->HoldTimerWeak;
+}
+
+bool ANMWrestler::FailedLift(const FNMMoveRow& Picked, bool bBehind, FNMMoveRow& Out) const
+{
+	// func_8012888C: the picked move's record says whether it can lift a heavyweight
+	if (!Opponent || Opponent->Row.WeightClass != ENMWeightClass::Heavy || (Picked.RecordFlags & 0x2000))
+	{
+		return false;
+	}
+	const FNMMoveRow* Lift = FindMoveBySlot(bBehind ? 0xA1 : 0x9F);
+	if (!Lift || !Lift->AttackerMontage.Get() || !Lift->ReceiverMontage.Get())
+	{
+		return false;
+	}
+	Out = *Lift;
+	if (!bBehind)
+	{
+		if (const FNMMoveRow* Escape = FindMoveBySlot(0xA0))
+		{
+			Out.CounterSlot = 0xA0;
+			Out.ReversalAttackerMontage = Escape->AttackerMontage;
+			Out.ReversalReceiverMontage = Escape->ReceiverMontage;
+		}
+	}
+	UE_LOG(LogNMWrestler, Log, TEXT("%s cannot lift %s with %s (slot 0x%03X): slot 0x%03X"), *Row.DisplayName, *Opponent->Row.DisplayName, *Picked.MoveName,
+		Picked.Slot, Out.Slot);
+	return true;
 }
 
 bool ANMWrestler::TryContinueBackHold()
@@ -4685,6 +4810,11 @@ void ANMWrestler::StepMoveAttacker()
 				StartStrikeCounter(Opponent, *Next);
 				return;
 			}
+			FNMMoveRow Failed;
+			if (!(S >= 0xB4 && S <= 0xCB) && !(S >= 0x6C && S <= 0x7B) && FailedLift(*Next, S >= 0x49 && S <= 0x50, Failed))
+			{
+				Next = &Failed;
+			}
 			CurMove = *Next;
 			PairAnim = Next->AttackerMontage;
 			PairBlend = 1;
@@ -4715,6 +4845,10 @@ void ANMWrestler::StepMoveAttacker()
 		}
 		// The plain grapple ends take no posture map: a lying attacker gets straight up. A hold's exit maps the posture when its loop
 		// says so or the hold was interrupted.
+		if (bInExit && CurMove.Continuation == 1 && HealthForRolls() < 49.f)
+		{
+			ChangeSpirit(3.f, false);
+		}
 		const bool bMap = bInExit && CurMove.Continuation == 1 && ((CurMove.Part2Flags & 2) || (HoldBits & 0x10));
 		if (P >= 0) ApplyPosture(P, bMap);
 		else if (CurMove.bEndFromData) { ApplyPosture(CurMove.AttackerEnd == ENMEndState::DownFaceUp ? 20 : CurMove.AttackerEnd == ENMEndState::DownFaceDown ? 21 : 1, bMap); }
@@ -5079,7 +5213,8 @@ void ANMWrestler::ReceiveHit(ANMWrestler* Attacker, const FNMMoveRow& Strike)
 	}
 	// A busy body is no candidate, and a pin or hold member takes nothing, before anything is written.
 	// So a third man's kick does not pull a man out of his hold, a whip, a pin or a move's placement.
-	if (!IsWallStuck() && ((F80 & 1) || ((F80 & 0xC0) && !(F80 & 0x200))))
+	// (a man guarding on the apron is busy but always a candidate: his state decides below)
+	if (!IsWallStuck() && !IsApronGuard() && ((F80 & 1) || ((F80 & 0xC0) && !(F80 & 0x200))))
 	{
 		return;
 	}
@@ -5116,14 +5251,27 @@ void ANMWrestler::ReceiveHit(ANMWrestler* Attacker, const FNMMoveRow& Strike)
 		{
 			return;
 		}
-		if (!IsStrikeTarget())
+		if (IsApronGuard())
+		{
+			// state 9: a strike or swing from inside the ring is spent on his guard, a running one too unless it is an attack on a cornered
+			// man (0xC8, 0xCA, 0xCC); one from the floor or the apron goes through (func_80121330 @0x80121714: flags & 0x360B, attacker 82 & 1)
+			const bool bGuarded = Attacker->bWeaponSwing || Strike.Grapple == ENMGrapple::StrikeWeak || Strike.Grapple == ENMGrapple::StrikeStrong
+				|| Strike.Grapple == ENMGrapple::StrikeCombo || Strike.Grapple == ENMGrapple::CornerStrike
+				|| (Strike.Grapple == ENMGrapple::Running && Strike.Slot != 0xC8 && Strike.Slot != 0xCA && Strike.Slot != 0xCC);
+			if (bGuarded && !bThrownHit && Attacker->Location == ENMLocation::Ring)
+			{
+				UE_LOG(LogNMWrestler, Log, TEXT("%s guards %s's strike on the apron"), *Row.DisplayName, *Attacker->Row.DisplayName);
+				return;
+			}
+		}
+		else if (!IsStrikeTarget())
 		{
 			return;
 		}
 		Tally();
 		ReleaseHeld(0);
 		int32 F = 0x400;
-		if (Attacker->bWeaponSwing) F = 0x400;
+		if (Attacker->bWeaponSwing) F = (!bThrownHit && Attacker->WeaponSwingKind == 2 && Attacker->Location != ENMLocation::Floor) ? 0x800 : 0x400;
 		else if (Strike.Grapple == ENMGrapple::StrikeWeak || Strike.Grapple == ENMGrapple::CornerStrike) F = FMath::RandRange(1, 1000) <= 700 ? 0x200 : 0x400;
 		else if (Strike.Grapple == ENMGrapple::ApronStrike) F = FMath::RandRange(1, 1000) <= 800 ? 0x200 : 0x400;
 		else if (Strike.Grapple == ENMGrapple::Running) F = Attacker->Location == ENMLocation::Floor ? 0x400 : 0x800;
@@ -5145,7 +5293,26 @@ void ANMWrestler::ReceiveHit(ANMWrestler* Attacker, const FNMMoveRow& Strike)
 		{
 			return;
 		}
+	}
+	// The weak kick from the apron takes him off the ropes and gives the ordinary reaction.
+	if (State == ENMState::RopeStagger && (Strike.Slot != 0xDA || Strike.Grapple != ENMGrapple::ApronStrike || Attacker->bWeaponSwing))
+	{
 		Tally();
+		HitFlags70 = (Strike.Grapple == ENMGrapple::StrikeStrong || Strike.Grapple == ENMGrapple::StrikeCombo) ? 2
+			: (Strike.Grapple == ENMGrapple::Running && Strike.Slot >= 0xC0 && Strike.Slot <= 0xC6) ? 8 : 0;
+		if (!bThrownHit)
+		{
+			if (TryKnockOut(Attacker, Strike, 0))
+			{
+				Attacker->BreakWeaponOnKnockOut(this);
+				Attacker->HitsTaken = 0;
+				ReleaseHeld(0);
+				return;
+			}
+			HitsTaken = FMath::Min(HitsTaken + 1, 4);
+			CalmFrames = 60;
+		}
+		Attacker->HitsTaken = 0;
 		const bool bWeakTap = (Strike.Grapple == ENMGrapple::StrikeWeak || Strike.Grapple == ENMGrapple::CornerStrike) && !Attacker->bWeaponSwing;
 		ReleaseHeld(0);
 		WeaponHitEffects(Attacker);
@@ -5252,8 +5419,7 @@ void ANMWrestler::ReceiveHit(ANMWrestler* Attacker, const FNMMoveRow& Strike)
 			}
 			HitOutcome = 0;
 			SetState(ENMState::HitReact);
-			const bool bNoBehind = bRunAttack && Strike.Slot >= 0xC0 && Strike.Slot <= 0xC6;
-			PlayAnim(NMAnim(0x2F20 + ((bHitFromBehind && !bNoBehind) ? 1 : 0)), false, 3);
+			PlayAnim(NMAnim(0x2F20 + ((bHitFromBehind && !bBoot) ? 1 : 0)), false, 3);
 			LastAction = TEXT("knocked out of the corner");
 			return;
 		}
@@ -5270,7 +5436,7 @@ void ANMWrestler::ReceiveHit(ANMWrestler* Attacker, const FNMMoveRow& Strike)
 		return;
 	}
 	if ((State == ENMState::Hunched || State == ENMState::Dazed || (State == ENMState::HitReact && HitOutcome == 1 && !bDownReact))
-		&& StruggleCounter(2) && TimedCounter(Attacker, Strike))
+		&& !bThrownHit && StruggleCounter(2) && (IsFacedAwayFrom(Attacker) ? TrySidestep(Attacker, Strike) : TimedCounter(Attacker, Strike)))
 	{
 		return;
 	}
@@ -5289,7 +5455,7 @@ void ANMWrestler::ReceiveHit(ANMWrestler* Attacker, const FNMMoveRow& Strike)
 		|| State == ENMState::HoldAttacker || State == ENMState::HoldVictim || State == ENMState::Turnbuckle || State == ENMState::Dive
 		|| State == ENMState::Lockup || State == ENMState::GrappleHold || State == ENMState::Grappled
 		// Fight for NY's wall stick: its hit clip has no busy window and no stuck flag yet, so a strike in it is an ordinary hit.
-		|| State == ENMState::FloorPair || (State == ENMState::WallCrash && CrashStep != WallStuckHitStep) || State == ENMState::RunEntry
+		|| State == ENMState::FloorPair || State == ENMState::RunEntry
 		|| (State == ENMState::HitReact && bDownReact) || !IsStrikeTarget())
 	{
 		return;
@@ -5306,13 +5472,18 @@ void ANMWrestler::ReceiveHit(ANMWrestler* Attacker, const FNMMoveRow& Strike)
 	const bool bWeapon = Attacker->bWeaponSwing;
 	// A corner strike at a victim who is not in the corner becomes a weak hit. The table strike is in none of the strong masks.
 	const bool bTableHit = Attacker->bTableStrike && Attacker->State == ENMState::Strike;
-	const bool bStrong = (!(Strike.Grapple == ENMGrapple::StrikeWeak || Strike.Grapple == ENMGrapple::CornerStrike) || bWeapon) && !bTableHit;
+	const bool bApronKick = Strike.Grapple == ENMGrapple::ApronStrike && !bWeapon;
+	const bool bStrong = (!(Strike.Grapple == ENMGrapple::StrikeWeak || Strike.Grapple == ENMGrapple::CornerStrike) || bWeapon) && !bTableHit && !bApronKick;
 	const int32 Level = ConditionLevel();
 	int32 W0 = 900;
 	int32 W1 = -1;
-	if (bTableHit)
+	if (bApronKick && Strike.Slot == 0xDB)
 	{
-		// The table strike's rolls are by the victim's state, not by health: flinch or daze, never down.
+		W0 = WrestlerT().ApronKick[Level];
+	}
+	else if (bTableHit || bApronKick || (Strike.Grapple == ENMGrapple::CrouchStrike && !bWeapon))
+	{
+		// The table strike's, the weak apron kick's and the crouch strike's rolls are by the victim's state, not by health.
 		W0 = IsRunFlag() ? 200 : State == ENMState::Dazed ? 400 : State == ENMState::Hunched ? 200 : 900;
 	}
 	else if (State == ENMState::Hunched)
@@ -5333,8 +5504,7 @@ void ANMWrestler::ReceiveHit(ANMWrestler* Attacker, const FNMMoveRow& Strike)
 	}
 	else if (IsRunFlag())
 	{
-		const bool bStrongMask = bWeapon || Strike.Grapple == ENMGrapple::StrikeStrong || Strike.Grapple == ENMGrapple::StrikeCombo
-			|| Strike.Grapple == ENMGrapple::CrouchStrike;
+		const bool bStrongMask = bWeapon || Strike.Grapple == ENMGrapple::StrikeStrong || Strike.Grapple == ENMGrapple::StrikeCombo;
 		W0 = bStrongMask ? WrestlerT().MidStrong[Level] : !bStrong ? WrestlerT().MidWeak[Level] : 200;
 	}
 	else if (State == ENMState::Dazed)
@@ -5428,7 +5598,7 @@ void ANMWrestler::ReceiveHit(ANMWrestler* Attacker, const FNMMoveRow& Strike)
 	const int32 ReactId = FixedReact ? FixedReact
 		: HitOutcome == 0 ? (bHeightOk ? WrestlerT().Flinch[Strike.HitHeight] : 0x30F3) + Behind
 		: HitOutcome == 1 ? WrestlerT().DazeOf[HC] + Behind
-		: WrestlerT().DownOf[HC] + Behind + (HealthForRolls() < 100.f ? 0xE : 0);
+		: WrestlerT().DownOf[HC] + Behind + (Condition < 100.f ? 0xE : 0);
 	UAnimMontage* React = NMAnim(ReactId);
 	if (!React)
 	{
@@ -5439,13 +5609,13 @@ void ANMWrestler::ReceiveHit(ANMWrestler* Attacker, const FNMMoveRow& Strike)
 		// Weapon records have hit height 0. Not NM's rule: from behind the running swing gives the standing swing's knock-down from behind,
 		// where NM plays the front one.
 		React = Strike.Grapple == ENMGrapple::Running
-			? (bHitFromBehind && !bThrownHit ? NMAnim((HealthForRolls() < 100.f ? 0x3123 : 0x3115) + 1) : NMAnim(0x3155))
+			? (bHitFromBehind && !bThrownHit ? NMAnim((Condition < 100.f ? 0x3123 : 0x3115) + 1) : NMAnim(0x3155))
 			: HitOutcome == 1 ? NMAnim(bHitFromBehind ? 0x30FE : 0x30FD)
-			: NMAnim((HealthForRolls() < 100.f ? 0x3123 : 0x3115) + (bHitFromBehind ? 1 : 0));
+			: NMAnim((Condition < 100.f ? 0x3123 : 0x3115) + (bHitFromBehind ? 1 : 0));
 		if (bThrownHit)
 		{
 			const int32 H = ThrownHeight == 0 ? 0 : ThrownHeight == 2 ? 1 : 2;
-			React = NMAnim((HitOutcome == 1 ? WrestlerT().Daze[H] : WrestlerT().Down[H] + (HealthForRolls() < 100.f ? 0xE : 0)) + (bHitFromBehind ? 1 : 0));
+			React = NMAnim((HitOutcome == 1 ? WrestlerT().Daze[H] : WrestlerT().Down[H] + (Condition < 100.f ? 0xE : 0)) + (bHitFromBehind ? 1 : 0));
 		}
 	}
 	if (!React)
@@ -5540,6 +5710,29 @@ int32 ANMWrestler::MashTick(const FNMPadFrame& Pad)
 	return 1;
 }
 
+void ANMWrestler::ReturnToLying(int32 Posture)
+{
+	// Back into the lying state past its first step: the count, the timer, the mashing and the slow get-up roll belong to a real knock-down.
+	if (Posture >= 20 && Posture <= 47)
+	{
+		DownPosture = Posture;
+		bDownFaceUp = (DownPosture & 1) == 0;
+	}
+	WalkDir = -1;
+	SetState(ENMState::Down);
+	DownStep = 2;
+	PlayLyingLoop();
+}
+
+void ANMWrestler::PlayLyingLoop()
+{
+	int32 Loop = LyingAnimOf(DownPosture);
+	if (DownPosture == 46) Loop = 0x30E8;
+	if (DownPosture == 47) Loop = 0x30E9;
+	UAnimMontage* Anim = NMAnim(Loop);
+	PlayAnim(Anim ? Anim : NMAnim(LyingAnimOf(bDownFaceUp ? 20 : 21)), true, 1);
+}
+
 void ANMWrestler::GoDown(int32 Posture)
 {
 	DownPosture = (Posture >= 20 && Posture <= 47) ? Posture : 46;
@@ -5576,24 +5769,12 @@ void ANMWrestler::GoDown(int32 Posture)
 			bCrawlAlternate = !bCrawlAlternate;
 		}
 	}
-	int32 Loop = LyingAnimOf(DownPosture);
-	if (DownPosture == 46) Loop = 0x30E8;
-	if (DownPosture == 47) Loop = 0x30E9;
-	UAnimMontage* Anim = NMAnim(Loop);
-	PlayAnim(Anim ? Anim : NMAnim(LyingAnimOf(bDownFaceUp ? 20 : 21)), true, 1);
+	PlayLyingLoop();
 	LastAction = FString::Printf(TEXT("down (%d upd)"), DownTimer);
 }
 
 void ANMWrestler::StepDown(const FNMPadFrame& Pad)
 {
-	// While he walks into a ground grapple, my one reversal try; none while he has SPECIAL and I do not.
-	if (Opponent && Opponent->State == ENMState::GroundGrapple && !Opponent->bGroundTried && (IsSpecial() || !Opponent->IsSpecial())
-		&& (Pad.Pressed & MaskABLR))
-	{
-		Opponent->bGroundTried = true;
-		Opponent->bGroundArmed = ReversalRoll(0, Opponent);
-		LastAction = Opponent->bGroundArmed ? TEXT("ground reversal ready") : TEXT("ground reversal failed");
-	}
 	if (DownStep >= 4)
 	{
 		if (DownStep == 4)
@@ -5748,6 +5929,10 @@ void ANMWrestler::ReceiveGroundHit(ANMWrestler* Attacker, int32 AttackerFramesLe
 	if (Bodies.Num() > 2 && Attacker && Attacker != this && Attacker != Opponent && Attacker->PartnerBody() != this)
 	{
 		Opponent = Attacker;
+	}
+	if (Attacker && Attacker != this)
+	{
+		CreditSlot = Attacker->Slot;
 	}
 	const float Dmg = ApplyHit(Attacker, Hit);
 	SpecialHitDamage += Dmg;
@@ -5999,6 +6184,48 @@ bool ANMWrestler::IsLyingShape() const
 		|| State == ENMState::DoubleTeamLead || State == ENMState::DoubleTeamJoin || State == ENMState::DoubleTeamVictim;
 }
 
+void ANMWrestler::BodySpan(FVector2D& Centre, FVector2D& Axis, float& HalfLen) const
+{
+	// func_8012E578: the longest of four pairs of joint spans, feet or hands to pelvis or head, on the pose of the last update
+	if (SpanUpdate != CurrentUpdate)
+	{
+		SpanUpdate = CurrentUpdate;
+		static const int32 Joints[6] = { 1, 5, 8, 9, 15, 17 };
+		FVector2D J[6];
+		for (int32 i = 0; i < 6; ++i)
+		{
+			FVector P;
+			J[i] = PosedJoint(Joints[i], P) ? FVector2D(P) - BeginGround : PelvisWorld() - Ground;
+		}
+		const FVector2D &Pelvis = J[0], &Head = J[1], &FootL = J[2], &HandL = J[3], &FootR = J[4], &HandR = J[5];
+		FVector2D S1 = Head - FootR, S2 = Head - FootL;
+		FVector2D From = (FootL + FootR) * 0.5f;
+		if (S1.Size() + S2.Size() <= (Pelvis - FootR).Size() + (Pelvis - FootL).Size())
+		{
+			S1 = Pelvis - FootR;
+			S2 = Pelvis - FootL;
+		}
+		auto Longer = [&](const FVector2D& A, const FVector2D& B)
+		{
+			if (A.Size() + B.Size() > S1.Size() + S2.Size())
+			{
+				S1 = A;
+				S2 = B;
+				From = (HandL + HandR) * 0.5f;
+			}
+		};
+		Longer(FootR - HandR, FootL - HandL);
+		Longer(Head - HandR, Head - HandL);
+		SpanHalf = FMath::Max(29.7f, float(S1.Size() + S2.Size()) * 0.25f);
+		const float Yaw2 = DirYaw(S2);
+		SpanAxis = YawDir(FRotator::NormalizeAxis(Yaw2 + 0.5f * FMath::FindDeltaAngleDegrees(Yaw2, DirYaw(S1))));
+		SpanCentre = From + SpanAxis * SpanHalf;
+	}
+	Centre = SpanCentre + Ground;
+	Axis = SpanAxis;
+	HalfLen = SpanHalf;
+}
+
 float ANMWrestler::ShapeRadius(const FVector2D& Dir, FVector2D& OutCentre) const
 {
 	// Standing: a circle of 33 on the pelvis. Lying or held: an ellipse of half-width 36 along the foot-to-head span.
@@ -6007,16 +6234,10 @@ float ANMWrestler::ShapeRadius(const FVector2D& Dir, FVector2D& OutCentre) const
 	{
 		return 33.f;
 	}
-	auto Bone = [this](const TCHAR* Name)
-	{
-		const FName N(Name);
-		const FVector L = NM::DrawnToGame(FVector(Mesh->GetBoneIndex(N) != INDEX_NONE ? Mesh->GetBoneLocation(N) : Mesh->GetBoneLocation(*FString(Name).Replace(TEXT("."), TEXT("_")))));
-		return FVector2D(L.X, L.Y);
-	};
-	const FVector2D Head = Bone(TEXT("head")), Feet = (Bone(TEXT("foot.L")) + Bone(TEXT("foot.R"))) * 0.5f;
-	const FVector2D Axis = (Head - Feet).GetSafeNormal();
-	const float HalfLen = FMath::Max(29.7f, FVector2D::Distance(Head, Feet) * 0.5f), HalfWid = 36.f;
-	OutCentre = (Head + Feet) * 0.5f;
+	FVector2D Axis;
+	float HalfLen = 0.f;
+	constexpr float HalfWid = 36.f;
+	BodySpan(OutCentre, Axis, HalfLen);
 	if (Axis.IsNearlyZero())
 	{
 		return HalfWid;
@@ -6089,6 +6310,8 @@ float ANMWrestler::PushDivisor() const
 			return (Opponent->State == ENMState::Down || Opponent->IsLyingShape()) ? (AnimFrame >= 14 ? 8.f : 0.f) : 4.f;
 		}
 		return 0.f;
+	case ENMState::Apron:
+		return ApronStep <= 2 ? 4.f : 0.f;
 	case ENMState::Bump:
 		return 4.f;
 	case ENMState::Hunched:
@@ -6125,6 +6348,10 @@ float ANMWrestler::PushDivisor() const
 		if (bGroundStrike)
 		{
 			const bool bLying = Opponent->IsLyingShape();
+			if (bLying && AnimFrame < D4 && (Opponent->F80 & 0x10) && !bWeaponSwing)
+			{
+				return 4.f;   // a sitting body or one on all fours pushes him off at once
+			}
 			return bLying ? (AnimFrame > D4 ? 8.f : 0.f) : 4.f;
 		}
 		return (CurMove.Grapple == ENMGrapple::StrikeWeak || CurMove.Grapple == ENMGrapple::CrouchStrike || AnimFrame <= D4) ? 2.f : 4.f;
@@ -6134,7 +6361,7 @@ float ANMWrestler::PushDivisor() const
 		{
 			return 4.f;
 		}
-		if (bApronRunDive || bSpringboard || bApronDiveIn || (bRopeOutside && DiveStep >= 3))
+		if (bApronRunDive || bSpringboard || bApronDiveIn || bRingDive || (bRopeOutside && DiveStep >= 3))
 		{
 			int32 F = 0, L = -1;
 			if (!NMNotifies::FindWindow(CurAnim, ENMWindow::Active, F, L) || AnimFrame <= L)
@@ -6280,7 +6507,7 @@ void ANMWrestler::EnterHoldVictim(ANMWrestler* Attacker)
 	SetState(ENMState::HoldVictim, ENMSet::PairRerun);
 	HoldTick = 0;
 	PlayAnim(CurMove.LoopReceiverMontage.Get(), true, bCarry ? 3 : 1);
-	EscapeTimer = FMath::Max(0, (300 + FMath::RoundToInt(Attacker->Spirit) / 2 - (FMath::RoundToInt(Condition) + FMath::RoundToInt(Spirit) / 4)) / 2);
+	EscapeTimer = IsSpecial() ? 60 : FMath::Max(0, (300 + FMath::RoundToInt(Attacker->Spirit) / 2 - (FMath::RoundToInt(Condition) + FMath::RoundToInt(Spirit) / 4)) / 2);
 	if (CurMove.Continuation == 2)
 	{
 		EscapeTimer = FMath::Max(EscapeTimer, 15);
@@ -6290,7 +6517,7 @@ void ANMWrestler::EnterHoldVictim(ANMWrestler* Attacker)
 	LastAction = FString::Printf(TEXT("held (%d upd)"), EscapeTimer);
 }
 
-void ANMWrestler::StepHoldVictim(const FNMPadFrame& Pad)
+void ANMWrestler::StepHoldVictim(const FNMPadFrame& Pad, float CameraYawDeg)
 {
 	if (bTos)
 	{
@@ -6352,10 +6579,19 @@ void ANMWrestler::StepHoldVictim(const FNMPadFrame& Pad)
 	constexpr int32 CrawlMask = MaskABLR | int32(ENMButton::CUp) | int32(ENMButton::CDown) | int32(ENMButton::CLeft) | int32(ENMButton::CRight);
 	if (CurMove.bRopeCrawl && (MatchRuleWord() & 0x2) && Att->Location == ENMLocation::Ring && (Pad.Pressed & CrawlMask) && (Att->HoldBits & 0x1F) == 0)
 	{
-		const FVector2D P = PelvisWorld();
-		const FVector2D Dir = FMath::Abs(P.X) >= FMath::Abs(P.Y) ? FVector2D(FMath::Sign(P.X), 0.f) : FVector2D(0.f, FMath::Sign(P.Y));
+		const FVector2D P = Ground;
+		const FVector2D Dir = FMath::Abs(P.X) >= FMath::Abs(P.Y) ? FVector2D(P.X < 0.f ? -1.f : 1.f, 0.f) : FVector2D(0.f, P.Y < 0.f ? -1.f : 1.f);
 		Ground += Dir * 2.5f;
 		Att->Ground += Dir * 2.5f;
+		// Right or left held turns the hold about 1 degree, the held man swinging round his attacker (func_80137B6C).
+		const int32 Bits = DPadBits(Pad, CameraYawDeg);
+		const float Turn = (Bits & 0x200) ? NM::AngleToDeg(0xB) : (Bits & 0x100) ? -NM::AngleToDeg(0xB) : 0.f;
+		if (Turn != 0.f)
+		{
+			Facing = FRotator::NormalizeAxis(Facing + Turn);
+			Att->Facing = FRotator::NormalizeAxis(Att->Facing + Turn);
+			Ground = Att->Ground + (Ground - Att->Ground).GetRotated(Turn);
+		}
 	}
 }
 
@@ -7155,7 +7391,7 @@ void ANMWrestler::StateWorldCollide()
 	case ENMState::Dive:
 	{
 		int32 First = 0, Last = -1;
-		if (!bApronRunDive && !bSpringboard && !bRopeOutside && !bApronDiveIn && DiveStep >= 2 && (!NMNotifies::FindWindow(CurAnim, ENMWindow::Active, First, Last) || AnimFrame > Last
+		if (!bApronRunDive && !bSpringboard && !bRopeOutside && !bApronDiveIn && !bRingDive && DiveStep >= 2 && (!NMNotifies::FindWindow(CurAnim, ENMWindow::Active, First, Last) || AnimFrame > Last
 			|| (bDiveOutside && AnimFrame >= First)))
 		{
 			WorldCollide(4.f, MaskWhole, 0, nullptr, false);
@@ -7405,7 +7641,7 @@ void ANMWrestler::StepTurnbuckle(const FNMPadFrame& Pad)
 		if (bApronClimb)
 		{
 			ClimbSlideLeft = 0;
-			bClimbDownQueued = false;
+			bClimbDownQueued = bClimbTaunt = false;
 			PlayAnim(NMAnim((bApronClimbMinus ? 0x2F3D : 0x2F3E) + (bApronClimbFast ? 2 : 0)), false, 3);
 			TurnStep = 1;
 			return;
@@ -7415,7 +7651,7 @@ void ANMWrestler::StepTurnbuckle(const FNMPadFrame& Pad)
 		Ground = Pelvis;
 		const FVector2D Target = PostOf(Corner) + FVector2D(-FMath::Sign(PostOf(Corner).X), -FMath::Sign(PostOf(Corner).Y)) * (NM::Ring().CornerStand / UE_SQRT_2);
 		ClimbSlideLeft = 8;
-		bClimbDownQueued = false;
+		bClimbDownQueued = bClimbTaunt = false;
 		ClimbVel = (Target - Ground) / 8.f;
 		ClimbTurn = FMath::FindDeltaAngleDegrees(Facing, FacePostYaw(Corner)) / 8.f;
 		UAnimMontage* Climb = NMAnim(0x2F34 + (bBackwardDive ? 0 : 2) + (Row.ClimbStyle == ENMClimbStyle::Jump ? 1 : 0));
@@ -7444,6 +7680,7 @@ void ANMWrestler::StepTurnbuckle(const FNMPadFrame& Pad)
 			// R while climbing requests the climb-down at the top. Only R: C-up on top is the tag in a tag match.
 			bClimbDownQueued = true;
 		}
+		bClimbTaunt |= AnalogDeflected(Pad);
 		if (AnimAtLastFrame() && bClimbDownQueued)
 		{
 			AnchorBody();
@@ -7473,8 +7710,9 @@ void ANMWrestler::StepTurnbuckle(const FNMPadFrame& Pad)
 			LastAction = TEXT("climbs down");
 			return;
 		}
-		if (Pad.WasPressed(ENMButton::Taunt) && HoldTop < 150)
+		if ((bClimbTaunt || Pad.WasPressed(ENMButton::Taunt)) && HoldTop < 150)
 		{
+			bClimbTaunt = false;
 			if (const FNMMoveRow* T = FindMoveBySlot(0xE9))
 			{
 				TauntRow = *T;
@@ -7525,12 +7763,21 @@ void ANMWrestler::StepTurnbuckle(const FNMPadFrame& Pad)
 	}
 	case 4:
 		F4Bits |= 8;
+		++HoldTop;
+		bClimbDownQueued |= Pad.WasPressed(ENMButton::R);
 		if (AnimAtLastFrame())
 		{
 			ChangeSpirit(TauntRow.SpiritAttacker, true);
 			if (Opponent)
 			{
 				Opponent->ChangeSpirit(TauntRow.SpiritVictim, true);
+			}
+			if (bClimbDownQueued)
+			{
+				PlayAnim(ClimbDownAnim(), false, 1);
+				TurnStep = 3;
+				LastAction = TEXT("climbs down");
+				return;
 			}
 			PlayAnim(NMAnim(0x2F3C), true, 1);
 			TurnStep = 2;
@@ -7593,52 +7840,115 @@ TArray<int32> ANMWrestler::StrikeJoints() const
 	return { 9, 17, 8, 15 };
 }
 
-bool ANMWrestler::StrikeJoint(int32 G, FVector& Out, float& Radius) const
+bool ANMWrestler::PosedBone(const TCHAR* Bone, FTransform& Out) const
+{
+	if (!bPosedValid || !PosedAnim)
+	{
+		return ANMObject::LogicBoneWorld(this, ShownFrame, Bone, Out);
+	}
+	return ANMObject::LogicBonePose(this, PosedAnim, float(PosedFrame) / NM::FrameRate, DrawnActorTransform(PosedGround, BeginBaseZ, PosedFacing), Bone, Out);
+}
+
+bool ANMWrestler::PosedJoint(int32 G, FVector& Out) const
 {
 	static const TCHAR* const Names[20] = { nullptr, TEXT("pelvis"), TEXT("abdomen"), TEXT("chest"), TEXT("neck"), TEXT("head"),
 		TEXT("shin.L"), TEXT("thigh.L"), TEXT("foot.L"), TEXT("hand.L"), TEXT("fingers.L"), TEXT("forearm.L"), TEXT("upper_arm.L"),
 		TEXT("shin.R"), TEXT("thigh.R"), TEXT("foot.R"), TEXT("forearm.R"), TEXT("hand.R"), TEXT("fingers.R"), TEXT("upper_arm.R") };
 	FTransform J;
-	if (G < 1 || G > 19 || !ANMObject::LogicBoneWorld(this, ShownFrame, Names[G], J))
+	if (G < 1 || G > 19 || !PosedBone(Names[G], J))
 	{
 		return false;
 	}
 	Out = NM::DrawnToGame(J.GetLocation());
+	return true;
+}
+
+bool ANMWrestler::StrikeJoint(int32 G, FVector& Out, float& Radius) const
+{
+	if (!PosedJoint(G, Out))
+	{
+		return false;
+	}
 	Radius = Row.JointRadii.IsValidIndex(G) ? Row.JointRadii[G] : 0.f;
 	return true;
 }
 
-bool ANMWrestler::RunAttackContact() const
+bool ANMWrestler::IsApronGuard() const
 {
-	static const TCHAR* const Names[20] = { nullptr, TEXT("pelvis"), TEXT("abdomen"), TEXT("chest"), TEXT("neck"), TEXT("head"),
-		TEXT("shin.L"), TEXT("thigh.L"), TEXT("foot.L"), TEXT("hand.L"), TEXT("fingers.L"), TEXT("forearm.L"), TEXT("upper_arm.L"),
-		TEXT("shin.R"), TEXT("thigh.R"), TEXT("foot.R"), TEXT("forearm.R"), TEXT("hand.R"), TEXT("fingers.R"), TEXT("upper_arm.R") };
-	auto Radius = [](const ANMWrestler* W, int32 K) { return W->Row.JointRadii.IsValidIndex(K) ? W->Row.JointRadii[K] : 0.f; };
-	FVector His[20];
-	float Low = TNumericLimits<float>::Max();
-	for (int32 K = 1; K < 20; ++K)
-	{
-		FTransform J;
-		if (!ANMObject::LogicBoneWorld(Opponent, Opponent->ShownFrame, Names[K], J))
-		{
-			return false;
-		}
-		His[K] = NM::DrawnToGame(J.GetLocation());
-		Low = FMath::Min(Low, float(His[K].Z));
-	}
-	if (FVector2D::Distance(PosedPelvis, FVector2D(His[1])) > 460.f)
+	return State == ENMState::Apron && ApronStep == 5;
+}
+
+bool ANMWrestler::IsStrikeCandidate(const ANMWrestler* B) const
+{
+	// func_80120D98, modes 1 / 3 (0x1B off the table): not busy, elevated or down, and in reach of my area
+	if (!B || B == this || !B->bInMatch || B->IsHidden())
 	{
 		return false;
 	}
+	if (bTableStrike)
+	{
+		return B->Location == ENMLocation::Floor && !(B->F80 & 0xD);
+	}
+	if (B->IsApronGuard())
+	{
+		return true;
+	}
+	if (B->IsOnLadder() && (!B->IsStrikeTarget() || B->IsLadderToppling()))
+	{
+		return false;
+	}
+	const bool bWallStuck = B->IsWallStuck() && !bWeaponSwing && CurMove.Grapple != ENMGrapple::Running;
+	return B->CanStrike(this, CurMove) && (!(B->F80 & 0xD) || bWallStuck);
+}
+
+void ANMWrestler::LogHitTest(int32 Mode, const TArray<int32>& G, float Gap, bool bHit) const
+{
+	// -NMLogStrike: everything a hit test read, in game space (x, height, z), so the original's own routine can be run on it
+	static const bool bLogStrike = FParse::Param(FCommandLine::Get(), TEXT("NMLogStrike"));
+	if (!bLogStrike || !Opponent)
+	{
+		return;
+	}
+	FString S;
+	for (const ANMWrestler* W : { this, static_cast<const ANMWrestler*>(Opponent) })
+	{
+		for (int32 K = 1; K < 20; ++K)
+		{
+			FVector J = FVector::ZeroVector;
+			W->PosedJoint(K, J);
+			S += FString::Printf(TEXT(" %.4f,%.4f,%.4f,%.4f"), J.X, J.Z, J.Y, W->Row.JointRadii.IsValidIndex(K) ? W->Row.JointRadii[K] : 0.f);
+		}
+	}
+	UE_LOG(LogNMWrestler, Log, TEXT("NMSTRIKE u%d slot 0x%X %s f%d joints %d %d %d gap %.2f hit %d mode %d |%s"), CurrentUpdate, Mode == 1 ? CurMove.Slot : DiveRow.Slot,
+		*GetNameSafe(CurAnim), AnimFrame, G.IsValidIndex(0) ? G[0] : 0, G.IsValidIndex(1) ? G[1] : 0, G.IsValidIndex(2) ? G[2] : 0, Gap, bHit ? 1 : 0, Mode, *S);
+}
+
+bool ANMWrestler::StrikeContact() const
+{
+	// func_8012069C case 0x80120AF4
+	auto Radius = [](const ANMWrestler* W, int32 K) { return W->Row.JointRadii.IsValidIndex(K) ? W->Row.JointRadii[K] : 0.f; };
+	FVector His[20], MyPelvis;
+	float Low = TNumericLimits<float>::Max();
+	if (!Opponent || !PosedJoint(1, MyPelvis))
+	{
+		return false;
+	}
+	for (int32 K = 1; K < 20; ++K)
+	{
+		if (!Opponent->PosedJoint(K, His[K]))
+		{
+			return false;
+		}
+		Low = FMath::Min(Low, float(His[K].Z));
+	}
+	const float Gap = FVector2D::Distance(FVector2D(MyPelvis), FVector2D(His[1]));
+	bool bHit = false;
+	int32 HitG = 0, HitT = 0;
+	float HitD = 0.f, HitR = 0.f;
 	for (int32 G : StrikeJoints())
 	{
-		FTransform J;
-		if (G < 1 || G > 19 || !ANMObject::LogicBoneWorld(this, ShownFrame, Names[G], J))
-		{
-			continue;
-		}
-		const FVector Mine = NM::DrawnToGame(J.GetLocation());
-		if (Mine.Z < Low || Mine.Z > Low + 180.f)
+		FVector Mine;
+		if (Gap > 460.f || bHit || !PosedJoint(G, Mine) || Mine.Z < Low || Mine.Z > Low + 180.f)
 		{
 			continue;
 		}
@@ -7647,13 +7957,22 @@ bool ANMWrestler::RunAttackContact() const
 			const float D = FVector2D::Distance(FVector2D(Mine), FVector2D(His[T]));
 			if (D <= Radius(this, G) + Radius(Opponent, T))
 			{
-				UE_LOG(LogNMWrestler, Log, TEXT("NMHIT %s run attack: joint %d on joint %d, xz %.1f <= %.1f, frame %d, pelvis gap %.1f"), *Row.DisplayName, G, T, D,
-					Radius(this, G) + Radius(Opponent, T), AnimFrame, FVector2D::Distance(PosedPelvis, FVector2D(His[1])));
-				return true;
+				bHit = true;
+				HitG = G;
+				HitT = T;
+				HitD = D;
+				HitR = Radius(this, G) + Radius(Opponent, T);
+				break;
 			}
 		}
 	}
-	return false;
+	LogHitTest(1, StrikeJoints(), Gap, bHit);
+	if (bHit)
+	{
+		UE_LOG(LogNMWrestler, Log, TEXT("NMHIT %s strike 0x%X: joint %d on joint %d, xz %.1f <= %.1f, frame %d, pelvis gap %.1f"), *Row.DisplayName, CurMove.Slot, HitG, HitT, HitD,
+			HitR, AnimFrame, Gap);
+	}
+	return bHit;
 }
 
 bool ANMWrestler::DiveContact() const
@@ -7665,22 +7984,21 @@ bool ANMWrestler::DiveContact() const
 	// -NMOldHitRadii: the older, smaller part radii
 	static const bool bOldR = FParse::Param(FCommandLine::Get(), TEXT("NMOldHitRadii"));
 	auto RadiusOf = [](const ANMWrestler* W, int32 K) { return (bOldR || !W->Row.JointRadii.IsValidIndex(K)) ? WrestlerT().OldR[K] : W->Row.JointRadii[K]; };
-	static const TCHAR* Names[20] = { nullptr, TEXT("pelvis"), TEXT("abdomen"), TEXT("chest"), TEXT("neck"), TEXT("head"),
-		TEXT("shin.L"), TEXT("thigh.L"), TEXT("foot.L"), TEXT("hand.L"), TEXT("fingers.L"), TEXT("forearm.L"), TEXT("upper_arm.L"),
-		TEXT("shin.R"), TEXT("thigh.R"), TEXT("foot.R"), TEXT("forearm.R"), TEXT("hand.R"), TEXT("fingers.R"), TEXT("upper_arm.R") };
-	auto Joint = [](const USkeletalMeshComponent* M, int32 K)
+	auto Joint = [](const ANMWrestler* W, int32 K)
 	{
-		return NM::BoneGame(M, Names[K]);
+		FVector J = FVector::ZeroVector;
+		W->PosedJoint(K, J);
+		return J;
 	};
-	const FVector VicPelvis = Joint(Opponent->Mesh, 1), VicHead = Joint(Opponent->Mesh, 5);
-	if (FVector2D::Distance(FVector2D(Joint(Mesh, 1)), FVector2D(VicPelvis)) > 460.f)
+	const FVector VicPelvis = Joint(Opponent, 1), VicHead = Joint(Opponent, 5);
+	if (FVector2D::Distance(FVector2D(Joint(this, 1)), FVector2D(VicPelvis)) > 460.f)
 	{
 		return false;
 	}
 	float Low = VicPelvis.Z;
 	for (int32 K = 1; K < 20; ++K)
 	{
-		Low = FMath::Min(Low, Joint(Opponent->Mesh, K).Z);
+		Low = FMath::Min(Low, Joint(Opponent, K).Z);
 	}
 	const float High = Low + 180.f;
 	TArray<int32, TInlineAllocator<3>> Groups;
@@ -7705,7 +8023,7 @@ bool ANMWrestler::DiveContact() const
 			{
 				break;
 			}
-			const FVector L = Joint(Mesh, K);
+			const FVector L = Joint(this, K);
 			if (L.Z < Low || L.Z > High)
 			{
 				continue;
@@ -7716,11 +8034,13 @@ bool ANMWrestler::DiveContact() const
 			if (DH <= MH || DP <= MP)
 			{
 				UE_LOG(LogNMWrestler, Log, TEXT("NMHITD %s dive contact: joint %d, head %.1f <= %.1f or pelvis %.1f <= %.1f, u%d"), *Row.DisplayName, K, DH, MH, DP, MP, CurrentUpdate);
+				LogHitTest(13, DiveRow.DiveLimbGroups, FVector2D::Distance(FVector2D(VicPelvis), FVector2D(Joint(this, 1))), true);
 				return true;
 			}
 		}
 	}
-	UE_LOG(LogNMWrestler, Log, TEXT("NMHITD %s dive no contact: best margin %.1f, pelvis gap %.1f, u%d"), *Row.DisplayName, BestMargin, FVector2D::Distance(FVector2D(VicPelvis), FVector2D(Joint(Mesh, 1))), CurrentUpdate);
+	UE_LOG(LogNMWrestler, Log, TEXT("NMHITD %s dive no contact: best margin %.1f, pelvis gap %.1f, u%d"), *Row.DisplayName, BestMargin, FVector2D::Distance(FVector2D(VicPelvis), FVector2D(Joint(this, 1))), CurrentUpdate);
+	LogHitTest(13, DiveRow.DiveLimbGroups, FVector2D::Distance(FVector2D(VicPelvis), FVector2D(Joint(this, 1))), false);
 	return false;
 }
 
@@ -7780,6 +8100,10 @@ void ANMWrestler::StepApronRunDive()
 			{
 				if (bDownOnly ? ((Opponent->F80 & 8) && DiveContact()) : DiveHitsStanding())
 				{
+					if (Opponent->CounterDive(this))
+					{
+						return true;
+					}
 					bDiveHit = true;
 					DiveStep = 21;
 					NMTally::CountHit(this, HitKeepTarget ? HitKeepTarget.Get() : Opponent.Get(), 0);
@@ -7921,17 +8245,30 @@ void ANMWrestler::StepSpringboard()
 		DiveStep = 1;
 		return;
 	}
+	StepDiveFlight(DirYaw(-N), 100.f, false);
+}
+
+void ANMWrestler::StepDiveFlight(TOptional<float> InwardYaw, float MinDistance, bool bDownOnly)
+{
+	const bool bToFloor = !InwardYaw.IsSet();
 	int32 WFirst = 0, WLast = -1, AFirst = 0, ALast = -1;
 	const bool bWin = NMNotifies::FindWindow(CurAnim, ENMWindow::Secondary, WFirst, WLast);
 	const bool bAct = NMNotifies::FindWindow(CurAnim, ENMWindow::Active, AFirst, ALast);
 	if (DiveStep == 1 && Opponent && bAct && AnimFrame >= AFirst && AnimFrame <= ALast)
 	{
-		// Standing targets, but at the last active frame a down one only; a diver in the ring takes no floor or cage target.
-		const bool bDownOnly = AnimFrame == ALast && !(DiveRow.RecordFlags & 0x100);
-		FindBodyHit(9, [this, bDownOnly]()
+		// Standing targets, but at the last active frame a down one only; a diver in the ring takes no floor or cage target. The dives
+		// for a lying man reach him on the last active frame alone, the one off a table only ever a standing man.
+		const bool bLast = AnimFrame == ALast;
+		const bool bLying = !bToFloor && bLast && (bDownOnly || !(DiveRow.RecordFlags & 0x100));
+		const bool bNobody = bDownOnly && !bLast;
+		FindBodyHit(bToFloor ? 0x1C : bDownOnly ? 6 : 9, [this, bLying, bNobody, bToFloor]()
 		{
-			if (Opponent->Location == ENMLocation::Ring && (bDownOnly ? ((Opponent->F80 & 8) && DiveContact()) : DiveHitsStanding()))
+			if (!bNobody && Opponent->Location == (bToFloor ? ENMLocation::Floor : ENMLocation::Ring) && (bLying ? ((Opponent->F80 & 8) && DiveContact()) : DiveHitsStanding()))
 			{
+				if (Opponent->CounterDive(this))
+				{
+					return true;
+				}
 				bDiveHit = true;
 				DiveStep = 2;
 				NMTally::CountHit(this, HitKeepTarget ? HitKeepTarget.Get() : Opponent.Get(), 0);
@@ -7944,12 +8281,17 @@ void ANMWrestler::StepSpringboard()
 	{
 		const FVector2D Me = PelvisWorld();
 		const FVector2D T = FVector2D(NM::BoneGame(Opponent->Mesh, DiveAimNames[FMath::Clamp(DiveRow.DiveAimJoint, 1, 5)]));
-		const float Inward = DirYaw(-N);
 		const float Limit = NM::AngleToDeg(0xE3);
-		const float Aim = FRotator::NormalizeAxis(Inward + FMath::Clamp(FMath::FindDeltaAngleDegrees(Inward, DirYaw(T - Me)), -Limit, Limit));
-		const float Dist = FMath::Max(100.f, FMath::Min(float(FVector2D::Distance(T, Me)), 2.f * DiveRow.DiveRange * JumpScale()));
+		const float ToHim = DirYaw(T - Me);
+		const float Aim = bToFloor ? ToHim : FRotator::NormalizeAxis(InwardYaw.GetValue()
+			+ FMath::Clamp(FMath::FindDeltaAngleDegrees(InwardYaw.GetValue(), ToHim), -Limit, Limit));
+		const float Dist = FMath::Max(MinDistance, FMath::Min(float(FVector2D::Distance(T, Me)), 2.f * DiveRow.DiveRange * JumpScale()));
 		DiveLanding = Me + YawDir(Aim) * Dist;
-		DiveFace = FRotator::NormalizeAxis(Aim + 180.f);
+		DiveFace = bToFloor ? Aim : FRotator::NormalizeAxis(Aim + 180.f);
+		if (bToFloor)
+		{
+			Location = ENMLocation::Floor;
+		}
 		DiveTravelLeft = FMath::Max(1, WLast - WFirst + 1);
 		ApronDiveTurnLeft = 6;
 	}
@@ -7965,12 +8307,17 @@ void ANMWrestler::StepSpringboard()
 	{
 		return;
 	}
-	bSpringboard = false;
+	bSpringboard = bRingDive = false;
 	if (!bDiveHit)
 	{
 		ChangeSpirit(DiveRow.DiveSpiritOnMiss, false);
 	}
 	const int32 P = CommitAnimEnd();
+	if (bToFloor)
+	{
+		PendingHeight = Location;
+		bHeightPending = true;
+	}
 	if (!bDiveHit && P >= 20 && P <= 47)
 	{
 		LoseHealth(25.f);
@@ -8001,6 +8348,145 @@ void ANMWrestler::StepDiveTravel(int32 WFirst, int32 WLast)
 	}
 }
 
+void ANMWrestler::StartRingDive(const FNMMoveRow& Dive, const FVector2D& Target, float Yaw, float InwardYaw)
+{
+	ReleaseHeld(0);
+	DiveRow = Dive;
+	CurMove = Dive;
+	bDiveHit = bDiveLying = bDiveCrash = bDiveOutside = false;
+	DiveTravelLeft = 0;
+	ApronDiveTurnLeft = 0;
+	WalkDir = -1;
+	SetState(ENMState::Dive);
+	bRingDive = true;
+	RingDiveInward = InwardYaw;
+	DiveStep = 1;
+	PlayAnim(DiveRow.AttackerMontage.Get(), false, 3);
+	int32 First = 0, Last = -1;
+	if (Opponent && (Opponent->F80 & 8) && NMNotifies::FindWindow(CurAnim, ENMWindow::Active, First, Last))
+	{
+		Opponent->DownTimer += First / 2;
+	}
+	const FVector2D Pelvis = PelvisWorld();
+	PrevGround += Pelvis - Ground;
+	Ground = Pelvis;
+	RopePlaceLeft = 7;
+	RopePlaceVel = (Target - Ground) / 7.f;
+	RopePlaceTurn = FMath::FindDeltaAngleDegrees(Facing, Yaw) / 7.f;
+	LastAction = FString::Printf(TEXT("dive: %s"), *DiveRow.MoveName);
+}
+
+void ANMWrestler::StepRingDive()
+{
+	// func_8013B34C, func_8013B538
+	if (RopePlaceLeft > 0)
+	{
+		Ground += RopePlaceVel;
+		Vel288 = RopePlaceVel;
+		Facing = FRotator::NormalizeAxis(Facing + RopePlaceTurn);
+		--RopePlaceLeft;
+	}
+	const bool bToFloor = DiveRow.Slot != 0x10D && DiveRow.Slot != 0x10E;
+	StepDiveFlight(bToFloor ? TOptional<float>() : TOptional<float>(RingDiveInward), DiveRow.Slot == 0x10D ? 100.f : 60.f, !bToFloor);
+}
+
+bool ANMWrestler::TryCornerDive(const FNMPadFrame& Pad, float CameraYawDeg)
+{
+	// func_8013E280
+	const FVector2D In = StickToWorld(Pad.Stick, CameraYawDeg);
+	const FNMMoveRow* Dive = FindMoveBySlot(0x10E);
+	if (!Dive || !Dive->AttackerMontage.Get() || !Opponent || Opponent->Location != ENMLocation::Ring || !(Opponent->F80 & 8)
+		|| In.Size() < Config->StickThreshold)
+	{
+		return false;
+	}
+	for (int32 C = 0; C < 4; ++C)
+	{
+		if (FVector2D::Distance(Ground, PostOf(C)) <= 56.57f && FMath::Abs(FMath::FindDeltaAngleDegrees(YawOf(In), FacePostYaw(C))) <= 22.5f && CornerFree(C))
+		{
+			Corner = C;
+			const FVector2D Post = PostOf(C);
+			StartRingDive(*Dive, Post - FVector2D(FMath::Sign(Post.X), FMath::Sign(Post.Y)) * (NM::Ring().CornerStand / UE_SQRT_2), FacePostYaw(C), IntoRingYaw(C));
+			return true;
+		}
+	}
+	return false;
+}
+
+int32 ANMWrestler::RopeSideHeld(const FNMPadFrame& Pad, float CameraYawDeg) const
+{
+	// NM collides the walk before its rope tests; here collision runs after the handler, so the touch is read here: the walk's pelvis
+	// circle at a rope plane with the stick pushing into it.
+	const FVector2D In = StickToWorld(Pad.Stick, CameraYawDeg);
+	const float Plane = NM::Ring().RopePlane;
+	int32 Side = -1;
+	if (In.Size() >= Config->StickThreshold)
+	{
+		for (int32 S = 0; S < 4; ++S)
+		{
+			const FVector2D Out = ANMRopes::Outward(S);
+			const float Reach = FMath::Max(FVector2D::DotProduct(Ground, Out), FVector2D::DotProduct(PelvisWorld(), Out));
+			if (Reach >= Plane - 32.f && FVector2D::DotProduct(In.GetSafeNormal(), Out) > 0.5f)
+			{
+				Side = S;
+			}
+		}
+	}
+	return Side;
+}
+
+bool ANMWrestler::TryRopeMoonsault(const FNMPadFrame& Pad, float CameraYawDeg)
+{
+	// func_8013D630
+	const FNMMoveRow* Dive = FindMoveBySlot(0x10D);
+	if (!Pad.WasPressed(ENMButton::A) || !Dive || !Dive->AttackerMontage.Get() || !Opponent || Opponent->Location != ENMLocation::Ring || !(Opponent->F80 & 8))
+	{
+		return false;
+	}
+	for (int32 C = 0; C < 4; ++C)
+	{
+		if (FVector2D::Distance(Ground, PostOf(C)) <= 56.57f)
+		{
+			return false;
+		}
+	}
+	const int32 Side = RopeSideHeld(Pad, CameraYawDeg);
+	if (Side < 0)
+	{
+		return false;
+	}
+	const FVector2D Out = ANMRopes::Outward(Side), P = PelvisWorld();
+	RunSide = Side;
+	StartRingDive(*Dive, P - Out * (FVector2D::DotProduct(P, Out) - (NM::Ring().RopePlane - 50.f)), DirYaw(Out), DirYaw(-Out));
+	return true;
+}
+
+bool ANMWrestler::TryTableDive(const FNMPadFrame& Pad, float CameraYawDeg)
+{
+	if (!Pad.WasPressed(ENMButton::A) || !Opponent || Opponent->Location != ENMLocation::Floor || (MatchRuleWord() & NMRule::InstantRingOut))
+	{
+		return false;
+	}
+	const FVector2D In = StickToWorld(Pad.Stick, CameraYawDeg);
+	FNMFace Edge;
+	if (In.Size() < Config->StickThreshold || !ProbeSphere(FVector2D::ZeroVector, 32.f, Edge) || FVector2D::DotProduct(In.GetSafeNormal(), Edge.N) > -0.7071f
+		|| FVector2D::DotProduct(YawDir(YawToOpponent()), Edge.N) >= -0.1736f)
+	{
+		return false;
+	}
+	const FNMMoveRow* Rec = Props ? Props->GenericRecord(0x4B) : nullptr;
+	if (!Rec || !NMAnim(0x330D))
+	{
+		return false;
+	}
+	FNMMoveRow Dive = *Rec;
+	Dive.AttackerMontage = NMAnim(0x330D);
+	StartRingDive(Dive, PelvisWorld(), Facing, 0.f);
+	RopePlaceLeft = 0;
+	LastAction = TEXT("dives off the table");
+	return true;
+}
+
 bool ANMWrestler::TryApronDiveIn(const FNMPadFrame& Pad, float CameraYawDeg)
 {
 	// An A press at the apron's inner wall with the D-pad held into it (on the apron the circle rides the wall);
@@ -8017,7 +8503,11 @@ bool ANMWrestler::TryApronDiveIn(const FNMPadFrame& Pad, float CameraYawDeg)
 	// The slot by whether the opponent is down, pinned or held; the slot must be the wrestler's.
 	const bool bDown = (Opponent->F80 & 8) != 0;
 	int32 DiveSlot = 0;
-	if (Opponent->State == ENMState::HoldVictim || Opponent->State == ENMState::HoldAttacker)
+	if (Opponent->State == ENMState::BackCarried)
+	{
+		DiveSlot = Opponent->BackStep < 3 ? 0x119 : 0x111;
+	}
+	else if (Opponent->State == ENMState::HoldVictim || Opponent->State == ENMState::HoldAttacker)
 	{
 		DiveSlot = (!Opponent->bCoverPin && (Opponent->CurMove.Part2Flags & 0x800000)) ? 0x111 : 0x112;
 	}
@@ -8057,10 +8547,16 @@ void ANMWrestler::StepApronDiveIn()
 	const bool bLyingSlot = DiveRow.Slot == 0x112;
 	if (DiveStep == 1 && Opponent && bAct && AnimFrame >= AFirst && AnimFrame <= ALast)
 	{
-		FindBodyHit(bLyingSlot ? 0xB : 0xA, [this, bLyingSlot]()
+		const bool bLastActive = AnimFrame == ALast;
+		FindBodyHit(DiveRow.Slot == 0x119 ? 0x10 : bLyingSlot ? 0xB : 0xA, [this, bLyingSlot, bLastActive]()
 		{
 			const bool bHeld = Opponent->State == ENMState::HoldVictim || Opponent->State == ENMState::HoldAttacker;
-			const bool bHit = bLyingSlot ? (((Opponent->F80 & 8) || bHeld) && DiveContact()) : DiveHitsStanding();
+			const bool bHit = DiveRow.Slot == 0x119 ? (Opponent->State == ENMState::BackCarried && DiveContact())
+				: bLyingSlot ? (bLastActive && ((Opponent->F80 & 8) || bHeld) && DiveContact()) : DiveHitsStanding();
+			if (bHit && Opponent->CounterDive(this))
+			{
+				return true;
+			}
 			if (bHit)
 			{
 				bDiveHit = true;
@@ -8133,23 +8629,8 @@ bool ANMWrestler::TryRopeOutside(const FNMPadFrame& Pad, float CameraYawDeg)
 	{
 		return false;
 	}
-	// NM collides the walk before this test; here collision runs after the handler, so the touch is read here: the walk's pelvis
-	// circle at a rope plane with the stick pushing into it.
-	const FVector2D In = StickToWorld(Pad.Stick, CameraYawDeg);
 	const float Plane = NM::Ring().RopePlane;
-	int32 Side = -1;
-	if (In.Size() >= Config->StickThreshold)
-	{
-		for (int32 S = 0; S < 4; ++S)
-		{
-			const FVector2D Out = ANMRopes::Outward(S);
-			const float Reach = FMath::Max(FVector2D::DotProduct(Ground, Out), FVector2D::DotProduct(PelvisWorld(), Out));
-			if (Reach >= Plane - 32.f && FVector2D::DotProduct(In.GetSafeNormal(), Out) > 0.5f)
-			{
-				Side = S;
-			}
-		}
-	}
+	const int32 Side = RopeSideHeld(Pad, CameraYawDeg);
 	if (Side < 0)
 	{
 		return false;
@@ -8278,6 +8759,10 @@ void ANMWrestler::StepRopeOutside()
 			{
 				if (Opponent->Location == ENMLocation::Floor && (bDownOnly ? ((Opponent->F80 & 8) && DiveContact()) : DiveHitsStanding()))
 				{
+					if (Opponent->CounterDive(this))
+					{
+						return true;
+					}
 					bDiveHit = true;
 					DiveStep = 4;
 					NMTally::CountHit(this, HitKeepTarget ? HitKeepTarget.Get() : Opponent.Get(), 0);
@@ -8338,6 +8823,11 @@ void ANMWrestler::StepDive()
 	if (bSpringboard)
 	{
 		StepSpringboard();
+		return;
+	}
+	if (bRingDive)
+	{
+		StepRingDive();
 		return;
 	}
 	if (bRopeOutside)
@@ -8447,6 +8937,10 @@ void ANMWrestler::StepDive()
 				{
 					return false;
 				}
+				if (Opponent->CounterDive(this))
+				{
+					return true;
+				}
 				bDiveHit = true;
 				if (Opponent->State == ENMState::RopeStagger)
 				{
@@ -8454,8 +8948,9 @@ void ANMWrestler::StepDive()
 				}
 				else if (Opponent->Location == ENMLocation::Apron)
 				{
-					Opponent->ApplyHit(this, DiveRow);
-					Opponent->StartApronKnockOff(0x400);
+					// no damage from the dive itself, only from the landing
+					Opponent->CreditSlot = Slot;
+					Opponent->StartApronKnockOff(0x800);
 				}
 				else
 				{
@@ -8599,6 +9094,11 @@ void ANMWrestler::ReceiveDiveHit(ANMWrestler* Attacker, const FNMMoveRow& Dive)
 		return;
 	}
 	ReleaseHeld(0);
+	CreditSlot = Attacker->Slot;
+	if (Attacker->PartnerBody() != this)
+	{
+		Opponent = Attacker;
+	}
 	if (State == ENMState::Ladder && bOnLadder)
 	{
 		LadderHitBits = 3;
@@ -8631,6 +9131,25 @@ void ANMWrestler::ReceiveDiveHit(ANMWrestler* Attacker, const FNMMoveRow& Dive)
 	const bool bFromBehind = FMath::Abs(FMath::FindDeltaAngleDegrees(Facing, AttackYaw)) < 90.f;
 	bHitFromBehind = bFromBehind;
 	bHitRunning = false;
+	if (State == ENMState::TreeOfWoe)
+	{
+		PlayAnim(NMAnim(0x2F30), false, 3);
+		CornerStep = 2;
+		LastAction = TEXT("knocked off the turnbuckle by the dive");
+		return;
+	}
+	if (State == ENMState::CornerDazed && IsCornerEC1())
+	{
+		const bool bFacesPost = bCornerBack;
+		WalkDir = -1;
+		bDownReact = false;
+		bKnockedDown = false;
+		HitOutcome = 0;
+		SetState(ENMState::HitReact);
+		PlayAnim(NMAnim(0x2F20 + (bFacesPost ? 1 : 0)), false, 3);
+		LastAction = TEXT("knocked out of the corner by the dive");
+		return;
+	}
 	const bool bSlide = Dive.Slot == 0x109 || Dive.Slot == 0x10A;
 	if (!bSlide && Location == ENMLocation::Ring && FMath::RandRange(0, 999) <= 100)
 	{
@@ -9227,6 +9746,18 @@ void ANMWrestler::StepBlock(const FNMPadFrame& Pad)
 			BlockTimer = 100;
 		}
 		return;
+	case 8:
+	case 9:
+		F80 |= 1;
+		if (BlockStep == 9)
+		{
+			WorldCollide(1.f, MaskWhole, 0, nullptr, false);
+		}
+		if (AnimAtLastFrame())
+		{
+			ApplyPosture(CommitAnimEnd(), false);
+		}
+		return;
 	case 5:
 		StepWeaponBlock();
 		return;
@@ -9342,7 +9873,7 @@ void ANMWrestler::BlockStrike(ANMWrestler* Attacker, const FNMMoveRow& Strike)
 		BlockStep = 99;
 		return;
 	}
-	if (BlockStep == 3 || BlockStep == 4)
+	if (BlockStep == 3 || BlockStep == 4 || BlockStep >= 8)
 	{
 		return;
 	}
@@ -9361,8 +9892,89 @@ void ANMWrestler::BlockStrike(ANMWrestler* Attacker, const FNMMoveRow& Strike)
 	LastAction = TEXT("blocked");
 }
 
+bool ANMWrestler::IsFacedAwayFrom(const ANMWrestler* From) const
+{
+	const float FromFacing = (From->IsOnCage() || From->GetCageState() == 0xCF) ? FRotator::NormalizeAxis(From->Facing + 180.f) : From->Facing;
+	const float Along = FRotator::NormalizeAxis(FromFacing + 0.5f * FMath::FindDeltaAngleDegrees(FromFacing, DirYaw(Ground - From->Ground)));
+	return FMath::Abs(FMath::FindDeltaAngleDegrees(Facing, Along)) < 90.f;
+}
+
+void ANMWrestler::StartSidestep(ANMWrestler* From)
+{
+	// state 0x68: he steps aside on his own, the attacker is left alone
+	SetState(ENMState::Block);
+	BlockStep = 9;
+	WalkDir = -1;
+	PlayAnim(NMAnim(0x2E6F), false, 3);
+	OnAnimEvent.Broadcast(this, ENMEvent::Sound, 0x15);
+	LastAction = TEXT("sidestepped");
+	UE_LOG(LogNMWrestler, Log, TEXT("%s sidesteps %s from behind"), *Row.DisplayName, *From->Row.DisplayName);
+}
+
+bool ANMWrestler::TrySidestep(ANMWrestler* Attacker, const FNMMoveRow& Strike)
+{
+	// func_8012201C, the hit from behind
+	if (!bThrownHit)
+	{
+		if (Attacker->PartnerBody() == this)
+		{
+			return false;
+		}
+		const bool bAnywhere = (Strike.Slot == 0xDB && Strike.Grapple == ENMGrapple::ApronStrike) || (Attacker->bTableStrike && Attacker->State == ENMState::Strike)
+			|| Attacker->GetCageState() == 0xCC;
+		const bool bInArea = Attacker->bWeaponSwing || Strike.Grapple == ENMGrapple::Running || Strike.Grapple == ENMGrapple::StrikeWeak
+			|| Strike.Grapple == ENMGrapple::StrikeStrong || Strike.Grapple == ENMGrapple::StrikeCombo;
+		if (!bAnywhere && !(bInArea && Attacker->Location == Location))
+		{
+			return false;
+		}
+	}
+	StartSidestep(Attacker);
+	return true;
+}
+
+bool ANMWrestler::CounterDive(ANMWrestler* Diver)
+{
+	// func_8013A1A4: a dive read in time counts as a miss
+	if (Diver->PartnerBody() == this)
+	{
+		return false;
+	}
+	if (IsFacedAwayFrom(Diver))
+	{
+		if (!StruggleCounter(2))
+		{
+			return false;
+		}
+		StartSidestep(Diver);
+		return true;
+	}
+	if (!(State == ENMState::Block && BlockStep == 1 && BlockTimer < 3) && !StruggleCounter(2))
+	{
+		return false;
+	}
+	Opponent = Diver;
+	Diver->Opponent = this;
+	if (Diver->HitKeepTarget)
+	{
+		Diver->HitKeepTarget = this;
+	}
+	SetState(ENMState::Block);
+	BlockStep = 8;
+	WalkDir = -1;
+	PlayAnim(NMAnim(0x2F49), false, 3);
+	OnAnimEvent.Broadcast(this, ENMEvent::Sound, 0x15);
+	LastAction = TEXT("countered the dive");
+	UE_LOG(LogNMWrestler, Log, TEXT("%s counters %s's dive"), *Row.DisplayName, *Diver->Row.DisplayName);
+	return true;
+}
+
 bool ANMWrestler::TimedCounter(ANMWrestler* Attacker, const FNMMoveRow& Strike)
 {
+	if (Attacker && !bThrownHit && Attacker->PartnerBody() == this)
+	{
+		return false;
+	}
 	if (Attacker && Attacker->GetCageState() == 0xCC && Location == ENMLocation::Ring)
 	{
 		OnAnimEvent.Broadcast(this, ENMEvent::Sound, 0x116);
@@ -10480,6 +11092,7 @@ void ANMWrestler::StepCatchAttempt()
 	int32 First = 0, Last = -1;
 	const bool bWindow = NMNotifies::FindWindow(CurAnim, ENMWindow::Active, First, Last) ? Notes.In(ENMWindow::Active)
 		: (CurMove.HitFrame > 0 && AnimFrame >= CurMove.HitFrame && AnimFrame <= FMath::Max(CurMove.HitFrame, CurMove.HitFrameEnd));
+	ANMWrestler* const Target = Opponent;
 	ANMWrestler* V = Opponent;
 	if (bRunGrapple)
 	{
@@ -10488,13 +11101,13 @@ void ANMWrestler::StepCatchAttempt()
 		ANMWrestler* Found = bWindow ? RunGrappleReach() : nullptr;
 		const bool bWoeOk = !Found || Found->State != ENMState::TreeOfWoe
 			|| (Found->CornerStep == 0 && Location == ENMLocation::Ring && Found->Location == ENMLocation::Ring);
-		if (Found && !(Found->CanBeGrabbed() && bWoeOk && !Found->IsTopGrabTarget()))
+		if (Found && !(Found->CanBeGrabbed(this) && bWoeOk && !Found->IsTopGrabTarget()))
 		{
 			UE_LOG(LogNMWrestler, Log, TEXT("%s's running grapple reaches %s but he is refused: state %s step %d, anim %s f%d, 80 0x%X"), *Row.DisplayName,
 				*Found->Row.DisplayName, *UEnum::GetValueAsString(Found->State), Found->CornerStep, Found->CurAnim ? *Found->CurAnim->GetName() : TEXT("-"),
 				Found->AnimFrame, Found->F80);
 		}
-		if (Found && Found->CanBeGrabbed() && bWoeOk && !Found->IsTopGrabTarget())
+		if (Found && Found->CanBeGrabbed(this) && bWoeOk && !Found->IsTopGrabTarget())
 		{
 			if (Found != Opponent)
 			{
@@ -10517,6 +11130,21 @@ void ANMWrestler::StepCatchAttempt()
 					V->LastAction = FString::Printf(TEXT("caught the runner: %s"), *Throw->MoveName);
 					return;
 				}
+			}
+			// A man on the apron is locked up across the ropes, with the first weak move there forced.
+			if (V->Location == ENMLocation::Apron && Location == ENMLocation::Ring)
+			{
+				bStrongGrapple = false;
+				bApronGrapple = true;
+				bApronAttack = bCornerGrapple = bBackGrapple = false;
+				LockTargetFacing = DirYaw(V->PelvisWorld() - PelvisWorld());
+				bGrappleVictimDummy = false;
+				bSpecialAtAttempt = bStickSpecial = false;
+				SetState(ENMState::Lockup, ENMSet::Pair);
+				bRunApronForce = true;
+				V->ReceiveLockup(this, false, LockTargetFacing);
+				LastAction = TEXT("running grapple across the ropes");
+				return;
 			}
 			// A victim dazed in the corner gets the corner lock-up and the forced corner move instead.
 			if (V->State == ENMState::CornerDazed && (V->CornerStep == 2 || V->CornerStep == 3) && Location == ENMLocation::Ring && V->Location == ENMLocation::Ring)
@@ -10560,12 +11188,14 @@ void ANMWrestler::StepCatchAttempt()
 			return;
 		}
 	}
-	else if (bWindow && V && V->IsRunFlag() && V->IsStrikeTarget() && V->Location != ENMLocation::Apron && V->Location == Location
-		&& FVector2D::Distance(PelvisWorld(), V->PelvisWorld()) <= (DoubleTeamOff() ? 180.f : 90.f)   // -NMNoDoubleTeam: the old 180
-		&& FMath::Abs(FMath::FindDeltaAngleDegrees(Facing, DirYaw(V->PelvisWorld() - PelvisWorld()))) < NM::AngleToDeg(0xE3)
-		&& !IsBehindOpponent())
+	else if (ANMWrestler* Runner = bWindow ? CatchReach() : nullptr)
 	{
-		if (bDoubleCatch)
+		Opponent = V = Runner;
+		if (IsBehindOpponent())
+		{
+			Opponent = V = Target;
+		}
+		else if (bDoubleCatch)
 		{
 			ANMWrestler* P = CatchPartner;
 			if (P && P->State == ENMState::CatchAttempt && P->bDoubleCatch && P->CatchPartner == this)
@@ -10601,6 +11231,22 @@ void ANMWrestler::StepCatchAttempt()
 	}
 }
 
+ANMWrestler* ANMWrestler::CatchReach() const
+{
+	// Every present runner, the target first; the first in front of me within reach is the one.
+	const FVector2D Me = PelvisWorld();
+	for (ANMWrestler* B : OtherBodies())
+	{
+		if (B->IsRunFlag() && B->IsStrikeTarget() && !(B->F80 & 0xC3) && B->Location != ENMLocation::Apron && B->Location == Location
+			&& FVector2D::Distance(Me, B->PelvisWorld()) <= 90.f
+			&& FMath::Abs(FMath::FindDeltaAngleDegrees(Facing, DirYaw(B->PelvisWorld() - Me))) < NM::AngleToDeg(0xE3))
+		{
+			return B;
+		}
+	}
+	return nullptr;
+}
+
 ANMWrestler* ANMWrestler::RunGrappleReach() const
 {
 	// Every other present body, the target first. A hit when one of the record's limbs is within the two radii of his
@@ -10625,7 +11271,7 @@ ANMWrestler* ANMWrestler::RunGrappleReach() const
 			List.Swap(0, T);
 		}
 	}
-	else if (Opponent && Opponent->Location == Location)
+	else if (Opponent && !(Opponent->F80 & 3) && (Location == ENMLocation::Ring ? Opponent->Location != ENMLocation::Floor : Opponent->Location == Location))
 	{
 		List.Add(Opponent);
 	}
@@ -10687,32 +11333,52 @@ bool ANMWrestler::TryRunAttack(const FNMPadFrame& Pad)
 	{
 		return false;
 	}
-	if (Pad.IsHeld(ENMButton::A) && Location == ENMLocation::Ring && Opponent && Opponent->Location == ENMLocation::Floor && !bCornerRun && MayGoToFloor())
+	if (Location == ENMLocation::Ring && Opponent && (Opponent->Location == ENMLocation::Floor || Opponent->Location == ENMLocation::Table)
+		&& !(MatchRuleWord() & NMRule::InstantRingOut) && MayGoToFloor())
 	{
-		const FVector2D N = ANMRopes::Outward(RunSide), Dir = YawDir(Facing);
-		const float Dn = FVector2D::DotProduct(Dir, N);
-		const float Ahead = Dn > 0.1f ? (NM::Ring().RopePlane - FVector2D::DotProduct(PelvisWorld(), N)) / Dn : 1e6f;
-		const FNMMoveRow* Slide = FindMoveBySlot((bNoInputRun && RopeHits == 0) ? 0x109 : 0x10A);
-		if (Slide && Ahead >= 168.f && Ahead <= 180.f + RunSpeed())
+		// func_80110410
+		const bool bA = Pad.IsHeld(ENMButton::A);
+		const bool bNoPad = bNoInputRun && RopeHits == 0;
+		const FNMMoveRow* Slide = bA ? FindMoveBySlot(bNoPad ? 0x109 : 0x10A) : nullptr;
+		const FNMMoveRow* Fake = !Slide && !bNoPad && !bCornerRun && (bA || AnalogDeflected(Pad)) ? FindMoveBySlot(0x10B) : nullptr;
+		if (const FNMMoveRow* Use = Slide ? Slide : Fake)
 		{
-			ReleaseHeld(0);
-			CurMove = *Slide;
-			DiveRow = *Slide;
-			bSlideDive = true;
-			bHitDone = false;
-			bGroundStrike = false;
-			RunVel = FVector2D::ZeroVector;
-			SetState(ENMState::Strike);
-			PlayAnim(Slide->AttackerMontage.Get(), false, 3);
-			LastAction = FString::Printf(TEXT("dive outside: %s"), *Slide->MoveName);
-			return true;
+			const FVector2D P = PelvisWorld(), Dir = YawDir(Facing);
+			float Ahead = TNumericLimits<float>::Max();
+			int32 Side = RunSide;
+			for (int32 S = 0; S < 4; ++S)
+			{
+				const float Dn = FVector2D::DotProduct(Dir, ANMRopes::Outward(S));
+				const float D = Dn > KINDA_SMALL_NUMBER ? (NM::Ring().RopePlane - FVector2D::DotProduct(P, ANMRopes::Outward(S))) / Dn : Ahead;
+				if (D < Ahead)
+				{
+					Ahead = D;
+					Side = S;
+				}
+			}
+			const float Reach = Slide && (Use->RecordFlags & 0x20) ? 390.f : 180.f;
+			if (Use->AttackerMontage.Get() && Ahead <= Reach && Reach - Ahead <= 12.f)
+			{
+				ReleaseHeld(0);
+				RunSide = Side;
+				CurMove = *Use;
+				DiveRow = *Use;
+				bSlideDive = true;
+				bHitDone = false;
+				bGroundStrike = false;
+				RunVel = FVector2D::ZeroVector;
+				SetState(ENMState::Strike);
+				PlayAnim(Use->AttackerMontage.Get(), false, 1);
+				LastAction = FString::Printf(TEXT("%s: %s"), Slide ? TEXT("dive outside") : TEXT("fake dive"), *Use->MoveName);
+				return true;
+			}
 		}
 	}
 	if (TrySpringboard(Pad))
 	{
 		return true;
 	}
-	if (Pad.IsHeld(ENMButton::R) && Location == ENMLocation::Ring)
+	if (Pad.IsHeld(ENMButton::R) && Location != ENMLocation::Apron)
 	{
 		if (const FNMMoveRow* Roll = FindMoveBySlot(0xD0))
 		{
@@ -10734,7 +11400,7 @@ bool ANMWrestler::TryRunAttack(const FNMPadFrame& Pad)
 	if (!Pad.IsHeld(ENMButton::B))
 	{
 		// A held: the running grapple, front or behind chosen at the start. A held object does not stop it; the run loop drops it.
-		if (Pad.IsHeld(ENMButton::A) && (Buffered & int32(ENMButton::A)) && Opponent && Opponent->Location == Location)
+		if (Pad.IsHeld(ENMButton::A) && (Buffered & int32(ENMButton::A)) && Opponent)
 		{
 			const bool bBehind = IsBehindOpponent();
 			const FNMMoveRow* Grab = FindMoveBySlot(bBehind ? 0x69 : 0x68);
@@ -10845,9 +11511,15 @@ void ANMWrestler::StepEvade()
 	int32 First = 0, Last = -1;
 	const bool bWindow = NMNotifies::FindWindow(CurAnim, ENMWindow::Active, First, Last);
 	bEvadeActive = bWindow ? Notes.In(ENMWindow::Active) : (AnimFrame >= 7 && AnimFrame <= (CurAnim == NMAnim(0x2EC8) ? 19 : 21));
-	if (bEvadeActive && Opponent && Opponent->State == ENMState::Run && Opponent->RunStep == 2 && TouchesOpponent())
+	if (bEvadeActive)
 	{
-		Opponent->StartRunUnder();
+		for (ANMWrestler* B : OtherBodies())
+		{
+			if (B->State == ENMState::Run && B->RunStep == 2 && Touches(B))
+			{
+				B->StartRunUnder();
+			}
+		}
 	}
 	if (AnimAtLastFrame())
 	{
@@ -11204,10 +11876,7 @@ void ANMWrestler::StepPickedUp()
 	ANMWrestler* A = Opponent;
 	auto BackDown = [this](int32 P)
 	{
-		const int32 Keep = DownCount, Held = DownTimer;
-		GoDown(P >= 20 && P <= 47 ? P : DownPosture);
-		DownCount = Keep;
-		DownTimer = Held;
+		ReturnToLying(P);
 		LastAction = FString::Printf(TEXT("down (%d upd)"), DownTimer);
 	};
 	if (!A || (PickStep <= 3 && A->State != ENMState::PickUp))
@@ -11400,6 +12069,29 @@ void ANMWrestler::StartCornerPull(bool bTree)
 	V->PullStep = 0;
 	V->WalkDir = -1;
 	LastAction = bTree ? TEXT("pulls him off the turnbuckle") : TEXT("pulls him out of the corner");
+}
+
+bool ANMWrestler::TryCornerTurn()
+{
+	// pair 0x3C / 0x3D: a man dazed in the corner is turned round in it
+	ANMWrestler* V = Opponent;
+	if (!V || Location != ENMLocation::Ring || V->Location != ENMLocation::Ring || !V->IsCornerEC1() || V->CornerStep == 3
+		|| FVector2D::Distance(PelvisWorld(), V->PelvisWorld()) >= 120.f)
+	{
+		return false;
+	}
+	const bool bFacesPost = V->bCornerBack;
+	ReleaseHeld(0);
+	PullAnimId = bFacesPost ? 0x2F28 : 0x2F26;
+	bPullBack = bFacesPost;
+	SetState(ENMState::CornerPull, ENMSet::Pair);
+	WalkDir = -1;
+	PullStep = 0;
+	V->SetState(ENMState::CornerPulled, ENMSet::Pair);
+	V->PullStep = 0;
+	V->WalkDir = -1;
+	LastAction = TEXT("turns him round in the corner");
+	return true;
 }
 
 void ANMWrestler::StepCornerPull()
@@ -11875,6 +12567,25 @@ void ANMWrestler::StartRingExit(int32 Side)
 	LastAction = IsLost() ? TEXT("eliminated: leaving the ring") : TEXT("leaving the ring");
 }
 
+int32 ANMWrestler::RingExitAnim() const
+{
+	// func_8011E748
+	const ENMRingEntry E = Row.RingEntry;
+	if (E == ENMRingEntry::OverTheTop) { return 0x2F53; }
+	if (E == ENMRingEntry::Women) { return 0x2F61; }
+	return HealthForRolls() >= 128.f && (E == ENMRingEntry::Jump || E == ENMRingEntry::LeapFrog) ? 0x2F50 : 0x2F4D;
+}
+
+int32 ANMWrestler::ApronEntryAnim() const
+{
+	// func_8011EBC0 step 0
+	const ENMRingEntry E = Row.RingEntry;
+	if (E == ENMRingEntry::OverTheTop) { return 0x2F5C; }
+	if (E == ENMRingEntry::Women) { return 0x2F5F; }
+	if (HealthForRolls() < 128.f) { return 0x2F5A; }
+	return E == ENMRingEntry::Jump ? 0x2F5B : E == ENMRingEntry::LeapFrog ? 0x2F5D : E == ENMRingEntry::FlipOver ? 0x2F5E : 0x2F5A;
+}
+
 void ANMWrestler::StepRingTransit(const FNMPadFrame& Pad)
 {
 	auto Finish = [this]()
@@ -11884,6 +12595,11 @@ void ANMWrestler::StepRingTransit(const FNMPadFrame& Pad)
 		if (NMNotifies::FindEvent(CurAnim, ENMEvent::Location, Code))
 		{
 			Location = PendingHeight = LocationOf(Code);
+			bHeightPending = true;
+		}
+		else if (bTransitSteps)
+		{
+			PendingHeight = Location;
 			bHeightPending = true;
 		}
 		FaceOverride.Reset();
@@ -11914,20 +12630,21 @@ void ANMWrestler::StepRingTransit(const FNMPadFrame& Pad)
 				LastAction = bTransitIn ? TEXT("climbing in with it") : TEXT("climbing out with it");
 				return;
 			}
-			PlayAnim(NMAnim(bTransitIn ? 0x2F57 : 0x2F4D), false, 2);
+			TransitAnimId = bTransitIn ? (Row.RingEntry == ENMRingEntry::Women ? 0x2F64 : 0x2F57) : RingExitAnim();
+			PlayAnim(NMAnim(TransitAnimId), false, 2);
 			TransitStep = 2;
 		}
 		return;
 	case 2:
 		if (AnimAtLastFrame())
 		{
-			CommitAnimEnd();
+			// The second half goes on in the first one's frame: no turn is taken in between.
 			const bool bOn = bTransitIn ? (Pad.IsHeld(ENMButton::CUp) && MayEnterRing()) : ((Pad.IsHeld(ENMButton::CUp) || (IsLost() && (RumbleMatch() || TripleLostLeaves()))) && MayGoToFloor());
 			if (bTransitIn && bOn)
 			{
 				Location = ENMLocation::Ring;
 			}
-			PlayAnim(NMAnim(bTransitIn ? (bOn ? 0x2F59 : 0x2F58) : (bOn ? 0x2F4F : 0x2F4E)), false, 0);
+			PlayAnim(NMAnim(TransitAnimId + (!bOn ? 1 : bTransitIn && Row.RingEntry == ENMRingEntry::OverTheTop ? -1 : 2)), false, 0);
 			TransitStep = 3;
 		}
 		return;
@@ -11956,8 +12673,8 @@ void ANMWrestler::SettleOnApron(bool bHunch)
 	WalkDir = -1;
 	if (bHunch)
 	{
+		// The time left keeps counting, normally none: over the top he gets straight up.
 		ApronStep = 0;
-		DownTimer = DazeTime();
 		MashCount = 0;
 		MashCooldown = 2;
 	}
@@ -12063,6 +12780,37 @@ void ANMWrestler::StartApronKnockOff(int32 ReactFlags)
 	LastAction = TEXT("knocked off the apron");
 }
 
+void ANMWrestler::StartApronGuard()
+{
+	ApronStep = 5;
+	PlayAnim(NMAnim(0x2E64), false, 2);
+	LastAction = TEXT("guard on the apron");
+}
+
+bool ANMWrestler::TryStepsDown(const FNMPadFrame& Pad, float CameraYawDeg)
+{
+	// func_8013DA8C: at the end of the apron by the steps, on the side or its corner diagonal
+	static const int32 Exact[2][3] = { { 0x800, 0x900, 0x100 }, { 0x400, 0x600, 0x200 } };
+	const int32 Side = TransitSide & 3, Index = Side >> 1;
+	const ANMRingSteps* S = Props ? Props->GetSteps(Index) : nullptr;
+	const float Along = float(FVector2D::DotProduct(Ground, ANMRopes::AlongAxis(Side))) * ((Side & 1) ? -1.f : 1.f);
+	const int32 D = DPadBits(Pad, CameraYawDeg) & 0xF00;
+	if (!S || !S->IsIntact() || !S->IsAgainstRing() || Props->StepsInUse(Index) || Along <= NM::Ring().ApronAlongMax - 3.f || !MayGoToFloor()
+		|| (D != Exact[Index][0] && D != Exact[Index][1] && D != Exact[Index][2]) || !NMAnim(0x2E33) || !NMAnim(0x2E34))
+	{
+		return false;
+	}
+	bTransitIn = false;
+	SetState(ENMState::RingTransit);
+	Location = ENMLocation::Floor;
+	bTransitSteps = true;
+	ObjStepsIndex = Index;
+	TransitStep = 3;
+	PlayAnim(NMAnim((Side & 1) ? 0x2E33 : 0x2E34), false, 2);
+	LastAction = TEXT("down the steps");
+	return true;
+}
+
 void ANMWrestler::StepApron(const FNMPadFrame& Pad, float CameraYawDeg)
 {
 	if (ApronBusy > 0)
@@ -12083,6 +12831,16 @@ void ANMWrestler::StepApron(const FNMPadFrame& Pad, float CameraYawDeg)
 			}
 			PlayAnim(NMAnim(0x310F), false, 0);
 			ApronStep = 1;
+		}
+		return;
+	case 5:
+		// state 9 (func_800E638C)
+		ApronCollide();
+		if (AnimAtLastFrame())
+		{
+			CommitAnimEnd();
+			ApronStep = 2;
+			PlayAnim(NMAnim(0x2DE1), true, 2);
 		}
 		return;
 	case 1:
@@ -12125,6 +12883,10 @@ void ANMWrestler::StepApron(const FNMPadFrame& Pad, float CameraYawDeg)
 	{
 		return;
 	}
+	if (Pad.WasPressed(ENMButton::CUp) && TryStepsDown(Pad, CameraYawDeg))
+	{
+		return;
+	}
 	if (Pad.WasPressed(ENMButton::CUp))
 	{
 		static const int32 InwardBits[4] = { 0x400, 0x200, 0x800, 0x100 }, OutBits[4] = { 0x800, 0x100, 0x400, 0x200 };
@@ -12142,7 +12904,7 @@ void ANMWrestler::StepApron(const FNMPadFrame& Pad, float CameraYawDeg)
 				}
 				SetState(ENMState::RingTransit);
 				TransitStep = 3;
-				PlayAnim(NMAnim(bTransitIn ? 0x2F5A : 0x2F60), false, 2);
+				PlayAnim(NMAnim(bTransitIn ? ApronEntryAnim() : 0x2F60), false, 2);
 				LastAction = bTransitIn ? TEXT("climbing in") : TEXT("down to the floor");
 				return;
 			}
@@ -12174,6 +12936,11 @@ void ANMWrestler::StepApron(const FNMPadFrame& Pad, float CameraYawDeg)
 		SetState(ENMState::Run);
 		RunStep = 20;
 		RerunHandler();
+		return;
+	}
+	if (Pad.IsHeld(ENMButton::R) && NMAnim(0x2E64))
+	{
+		StartApronGuard();
 		return;
 	}
 	if (Pad.IsHeld(ENMButton::A) && Opponent && Opponent->Location == ENMLocation::Ring)
@@ -12208,6 +12975,11 @@ void ANMWrestler::StepApron(const FNMPadFrame& Pad, float CameraYawDeg)
 				return;
 			}
 		}
+	}
+	if (Pad.IsHeld(ENMButton::L) && NMAnim(0x2E64))
+	{
+		StartApronGuard();
+		return;
 	}
 	if (Pad.WasPressed(ENMButton::Taunt) && StartApronTaunt())
 	{
@@ -12284,21 +13056,21 @@ bool ANMWrestler::ApronRunMove(bool bCanStop)
 	// On the apron: contacts only with another apron wrestler; a face met against the run stops it.
 	Ground += RunVel;
 	Vel288 = RunVel;
-	if (Opponent && Opponent->Location == ENMLocation::Apron && TouchesOpponent())
+	if (ANMWrestler* const Body = RunContact(); Body && Body->Location == ENMLocation::Apron)
 	{
-		if (Opponent->IsRunFlag())
+		if (Body->IsRunFlag())
 		{
 			ReleaseHeld(0);
-			Opponent->ReleaseHeld(0);
-			Opponent->StartApronKnockOff(0x400);
+			Body->ReleaseHeld(0);
+			Body->StartApronKnockOff(0x400);
 			StartApronKnockOff(0x400);
 			return true;
 		}
-		const bool bHittable = Opponent->State == ENMState::Apron && Opponent->ApronBusy == 0
-			&& (Opponent->ApronStep == 0 || Opponent->ApronStep == 2);
+		const bool bHittable = Body->State == ENMState::Apron && Body->ApronBusy == 0
+			&& (Body->ApronStep == 0 || Body->ApronStep == 2 || Body->ApronStep == 5);
 		if (bHittable)
 		{
-			Opponent->StartApronKnockOff(0x400);
+			Body->StartApronKnockOff(0x400);
 			StartApronRecoil();
 			LastAction = TEXT("ran into him on the apron");
 			return true;
@@ -12452,17 +13224,10 @@ void ANMWrestler::StartForcedRun()
 
 void ANMWrestler::LyingEllipse(const FVector2D& From, FVector2D& Centre, float& Radius) const
 {
-	// The ellipse over the lying body (half-width 36 across, half-length >= 29.7 along feet -> head)
-	auto Bone = [this](const TCHAR* Name)
-	{
-		const FName N(Name);
-		const FVector L = NM::DrawnToGame(FVector(Mesh->GetBoneIndex(N) != INDEX_NONE ? Mesh->GetBoneLocation(N) : Mesh->GetBoneLocation(*FString(Name).Replace(TEXT("."), TEXT("_")))));
-		return FVector2D(L.X, L.Y);
-	};
-	const FVector2D Head = Bone(TEXT("head")), Feet = (Bone(TEXT("foot.L")) + Bone(TEXT("foot.R"))) * 0.5f;
-	Centre = (Head + Feet) * 0.5f;
-	const FVector2D Axis = (Head - Feet).GetSafeNormal();
-	const float C = FMath::Max(29.7f, FVector2D::Distance(Head, Feet) * 0.5f), A = 36.f;
+	FVector2D Axis;
+	float C = 0.f;
+	constexpr float A = 36.f;
+	BodySpan(Centre, Axis, C);
 	const FVector2D D = (From - Centre).GetSafeNormal();
 	const float CosT = FVector2D::DotProduct(D, Axis), SinT = FVector2D::CrossProduct(Axis, D);
 	Radius = A * C / FMath::Max(1.f, FMath::Sqrt(FMath::Square(C * SinT) + FMath::Square(A * CosT)));

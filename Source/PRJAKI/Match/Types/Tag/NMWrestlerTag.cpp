@@ -673,7 +673,7 @@ bool ANMWrestler::TagWinnerClimbIn()
 	Location = ENMLocation::Ring;
 	SetState(ENMState::RingTransit);
 	TransitStep = 3;
-	PlayAnim(NMAnim(0x2F5A), false, 2);
+	PlayAnim(NMAnim(ApronEntryAnim()), false, 2);
 	LastAction = TEXT("WINNER: in for his taunt");
 	return true;
 }

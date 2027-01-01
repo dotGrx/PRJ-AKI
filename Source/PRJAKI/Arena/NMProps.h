@@ -253,11 +253,13 @@ public:
 	bool CircleHits(const FVector2D& From, const ANMWrestler* Victim) const;
 	/** The circle alone: its centre and radius on the ground plane and the height it is tested at. */
 	bool HitCircle(const FVector2D& From, FVector2D& OutCentre, float& OutRadius, float& OutY) const;
-	/** The held object's contact points with the holder posed at anim frame Frame. */
-	void GetHeldContactsAt(int32 Frame, TArray<FVector>& Out) const;
+	/** The held object's contact points in the holder's pose shown after the previous update. */
+	void GetHeldContacts(TArray<FVector>& Out) const;
 	static bool LogicBoneWorld(const ANMWrestler* W, int32 Frame, const TCHAR* Bone, FTransform& Out);
 	/** The same at a time of the anim in seconds. */
 	static bool LogicBoneWorldAt(const ANMWrestler* W, float Seconds, const TCHAR* Bone, FTransform& Out);
+	/** The same for any clip of his, his model standing at Actor. */
+	static bool LogicBonePose(const ANMWrestler* W, const class UAnimMontage* Seq, float Seconds, const FTransform& Actor, const TCHAR* Bone, FTransform& Out);
 	bool GetHeldEndsAt(float Seconds, FVector& OutA, FVector& OutB) const;
 	/** The held object's frame relative to the hand bone. */
 	static FTransform GripRelative(const class USkeletalMeshComponent* M, FName Bone, const FVector& Grip);
@@ -430,6 +432,10 @@ public:
 
 	/** A crowd weapon or a given type, held by W. */
 	ANMObject* SpawnObject(int32 Type, ANMWrestler* W);
+	/** The arena holds four loose weapons at once, a ladder match's prize among them, and one more for each set of ring steps no longer in place. */
+	bool HasFreeObjectRow() const;
+	/** Somebody is on these ring steps. */
+	bool StepsInUse(int32 Index) const;
 	/** The nearest resting object within 100 (xz) of P and -15..80 above the base. */
 	ANMObject* FindRestingObject(const FVector& P, float BaseZ) const;
 	/** The first free resting object over P, or within R of it. */

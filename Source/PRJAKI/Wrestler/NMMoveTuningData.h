@@ -76,6 +76,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Reactions", meta = (ToolTip = "A running victim: a strong strike's chance, by level.")) TArray<int32> RunningStrongChance;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Reactions", meta = (ToolTip = "A running victim: a weak strike's chance, by level.")) TArray<int32> RunningWeakChance;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Reactions", meta = (ToolTip = "A dazed victim: a strong strike re-dazes rather than knocks down, by level.")) TArray<int32> DazedStrongChance;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Reactions", meta = (ToolTip = "The strong kick from the apron: the chance in 1000 that he only flinches, by level. Otherwise he is dazed; it never knocks down.")) TArray<int32> ApronKickChance = { 750, 600, 350, 250 };
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Reactions", meta = (ToolTip = "A dazed victim: a weak strike flinches rather than dazes, by level.")) TArray<int32> DazedWeakChance;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Reactions", meta = (ToolTip = "A collapse's clip offset (x 2) by the K.O. hit type (0 to 15).")) TArray<int32> HitTypeCollapse;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Reactions", meta = (ToolTip = "The hit radius of each of the 20 joints when the wrestler has none of his own (and with -NMOldHitRadii).")) TArray<float> DefaultHitRadii;
