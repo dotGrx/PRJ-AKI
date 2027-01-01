@@ -28,7 +28,7 @@ That comes to close to 300 characters. Wrestlers from different games can face e
 
 ## Required content files
 
-**Download: [PRJ AKI content (MEGA)](https://mega.nz/file/0pczBLzT#nhbVkRupL2g4h4Btn2JL-l1LUdJTwSRJImCxsMhap2Y)**
+**Download: [PRJ AKI content (MEGA)](https://mega.nz/file/cxE3XIiJ#yciv1U1Ux5h8G69KcQbqK277RXhs2J-0OYVMQN5XR20)**
 
 The archive holds the project's `Content` folder: the maps, characters, animations, move and wrestler data, menus, sounds, music, movies and materials. The code loads all of these when the game starts, so they are required both to play the game and to work on it in the editor. Without them the code still compiles, but there is no menu to open, no arena to load and no wrestler to pick.
 
